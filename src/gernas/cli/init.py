@@ -20,7 +20,6 @@ from gernas.settings import (
     _REQUIRED_BY_KIND,
     DEFAULT_CONFIG_FILE,
     SECTIONS,
-    allowed_keys,
     validate,
 )
 
@@ -38,7 +37,6 @@ _GUESSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (r"api|http|post|get_|fetch|lookup|call|read|write|upload|download|db|cosmos|blob|sql|tool", "tools", ("tool_type: api",)),
 )
 _TOP_KEY = re.compile(r"^([a-z_]+):")
-_TABLE_ROW = re.compile(r"^#\s{2,}([a-z_]+):\s{2,}(REQUIRED|OPTIONAL)\s{2,}(.*)$")
 
 _ORDER = (
     "use_cases",
@@ -114,47 +112,174 @@ _NOT_COMPONENT = {
     "names",
 }
 
-#: the name used in the commented example of a section the scan found nothing for
+#: the name of the example entry of a section the scan found nothing for, and the kind of
+#: function it stands for (the example is live YAML: the owner renames it to their function)
 _EXAMPLE_NAMES = {
-    "use_cases": "handle_message",
-    "context": "request_values",
-    "agents": "lc_compliance",
-    "llms": "gpt-4o",
-    "embeddings": "embed_query",
-    "tools": "lookup_customer",
-    "retrievers": "policy_search",
-    "memory": "load_history",
-    "steps": "call_model",
-    "planning": "make_plan",
-    "delegations": "hand_off",
-    "guardrails": "pii_check",
-    "content_safety": "moderate_output",
-    "documents": "parse_policy",
-    "hitl": "approve_payment",
+    "use_cases": ("handle_message", "entry-point"),
+    "context": ("request_values", "request-values"),
+    "agents": ("lc_compliance", "agent"),
+    "llms": ("gpt-4o", "model-call"),
+    "embeddings": ("embed_query", "embedding"),
+    "tools": ("lookup_customer", "tool / API"),
+    "retrievers": ("policy_search", "search"),
+    "memory": ("load_history", "memory"),
+    "steps": ("call_model", "step"),
+    "planning": ("make_plan", "planning"),
+    "delegations": ("hand_off", "hand-off"),
+    "guardrails": ("pii_check", "policy-check"),
+    "content_safety": ("moderate_output", "moderation"),
+    "documents": ("parse_policy", "document"),
+    "hitl": ("approve_payment", "approval"),
 }
 
-#: a plausible value per key, so the example reads like a real entry
-_EXAMPLE_VALUES = {
-    "agent_type": "worker",
-    "agent_id": "<the entry name>",
-    "provider": "azure_openai",
-    "model_id": "gpt-4o",
-    "deployment_id": "gpt-4o",
-    "step_type": "<the entry name>",
-    "memory_operation": "read",
-    "policy_id": "pii-v1",
-    "safety_category": "harmful",
-    "tool_type": "api",
-    "tool_id": "<the entry name>",
-    "dependency": "core-banking",
-    "api_operation": "POST /callback",
-    "retrieval_strategy": "hybrid",
-    "index_id": "policy-index",
-    "document_type": "policy",
-    "hitl_action": "payment_approval",
-    "transaction_id": "{from_arg: message.transactionId}",
-    "failed_when": "{field: status, equals: failed}",
+#: written on the first line of an example entry; ``gernas sync`` replaces an entry marked so
+EXAMPLE_MARK = "# EXAMPLE"
+
+#: the value that stands for the entry's own name
+_NAME = "<the entry name>"
+
+#: every key the owner can supply, per section, in the order it is written:
+#: ``(key, example value, what it is)``. REQUIRED comes from the kind, not from this table.
+#: Keys the SDK works out during the run (ids, counts, tokens, sizes) are never listed.
+_ENTRY_KEYS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "use_cases": (
+        ("use_case_id", "UC-MY-USE-CASE", "default: application.use_case_id"),
+        ("channel", "servicebus", "how the request arrived"),
+        ("request_type", "{from_arg: message.process}", "kind of request"),
+        ("transaction_id", "{from_arg: message.transactionId}", "fills session_id and task_id"),
+        ("session_id", "{from_arg: message.sessionId}", "only if ≠ transaction"),
+        ("task_id", "{from_arg: message.taskId}", "only if ≠ transaction"),
+        ("user_id", "{from_arg: message.user_oid}", "HMAC-tokenized, never recorded raw"),
+        ("principal_type", "human", "human | agent | service"),
+        ("tenant", "{from_arg: message.tenant}", "if you serve several tenants"),
+        ("department", "trade-ops", "business unit"),
+        ("context_from", "{from_arg: application_properties}", "joins the sender's trace"),
+        ("outcome", "{field: success, equals: true}", "RULE: success | failure"),
+        (
+            "business_outcome",
+            "{from_result: outcome}",
+            "success | partial | failure | abandoned (wins over outcome)",
+        ),
+        ("sticky_context", "true", "false for batch handlers"),
+        ("failed_when", "{field: status, equals: failed}", "RULE: soft failure"),
+    ),
+    "context": (
+        ("transaction_id", "{from_arg: message.transactionId}", "fills session_id and task_id"),
+        ("session_id", "{from_arg: message.sessionId}", "only if ≠ transaction"),
+        ("task_id", "{from_arg: message.taskId}", "only if ≠ transaction"),
+        ("channel", "{from_arg: message.channel}", "how the request arrived"),
+        ("user_id", "{from_arg: message.user_oid}", "HMAC-tokenized, never recorded raw"),
+        ("principal_type", "human", "human | agent | service"),
+        ("tenant", "{from_arg: message.tenant}", "if you serve several tenants"),
+        ("department", "trade-ops", "business unit"),
+        ("context_from", "{from_arg: headers}", "continues the caller's trace"),
+    ),
+    "agents": (
+        ("agent_type", "worker", "orchestrator | worker | …"),
+        ("agent_id", _NAME, "default: the entry name"),
+        ("agent_name", "LC Compliance Agent", "default: agent_id"),
+        ("agent_version", "1.2.0", "default: GERNAS_AGENT_VERSION"),
+        ("framework", "custom", "agent_framework | langchain | langgraph | custom (default: custom)"),
+        ("llm", "gpt-4o", "an entry under llms:"),
+        ("failed_when", "{field: status, equals: failed}", "RULE"),
+    ),
+    "llms": (
+        ("provider", "azure_openai", "azure_openai | openai | anthropic | bedrock | …"),
+        ("model_id", "gpt-4o", "else the model / model_id argument"),
+        ("deployment_id", "gpt-4o-prod", "Azure deployment name"),
+        ("prompt_template_id", "lc-review", "prompt template in use"),
+        ("prompt_version", '"3"', "version of that template"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "embeddings": (
+        ("provider", "azure_openai", "azure_openai | openai | …"),
+        ("model_id", "text-embedding-3-large", "else the model argument"),
+        ("deployment_id", "embed-prod", "Azure deployment name"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "tools": (
+        ("tool_id", _NAME, "default: the entry name"),
+        ("tool_type", "api", "function | api | mcp | … (default: function)"),
+        ("tool_version", "v2", "version of the tool / API"),
+        ("api_operation", '"GET /customers/{id}"', "or {from_arg: ...}"),
+        ("dependency", "core-banking", "the system called / MCP server"),
+        ("authorization_decision", "{from_result: decision}", "allow | deny (default: allow)"),
+        ("failed_when", "{field: status_code, gte: 500}", "RULE"),
+    ),
+    "retrievers": (
+        ("index_id", "policy-index", "or {from_arg: index}"),
+        ("top_k", "5", "else the top_k / k argument"),
+        ("retrieval_strategy", "hybrid", "dense | sparse | hybrid | …"),
+        ("knowledge_domain", "trade-policy", "the knowledge area searched"),
+        ("query_rewritten", "{from_result: rewritten}", "was the query rewritten"),
+        ("authorization_decision", "{from_result: decision}", "allow | deny"),
+        ("result_list", "hits", "where the list of hits is in the result"),
+        ("score_field", "score", "score field of each hit"),
+        ("id_field", "doc_id", "id field of each hit"),
+        ("version_field", "version", "version field of each hit"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "memory": (
+        ("memory_operation", "read", "read | write"),
+        ("memory_hit", "{from_result: found}", "default: result is not empty"),
+        ("memory_stale", "{from_result: stale}", "wins over stale_when"),
+        ("stale_when", "{field: age_s, gte: 3600}", "RULE"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "steps": (
+        ("step_type", _NAME, "extraction | classification | validation | llm_task | …"),
+        ("step_id", _NAME, "default: the entry name"),
+        ("attempt_number", "{from_arg: attempt}", "default: 1"),
+        ("plan_id", "{from_arg: plan_id}", "the plan this step belongs to"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "planning": (
+        ("plan_id", "{from_arg: plan_id}", "else generated"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "delegations": (
+        ("child_agent_id", "kyc_agent", "default: the entry name; or {from_arg: target}"),
+        ("failed_when", "{field: ok, equals: false}", "RULE"),
+    ),
+    "guardrails": (
+        ("policy_id", "pii-v1", "the policy this check enforces"),
+        ("risk_classification", "pii", "else read from the result"),
+        ("risk_level", "high", "safe | low | medium | high"),
+        ("policy_triggered", "pii-v1", "the policy that fired"),
+        ("policy_decision", "{from_result: decision}", "allow | deny | warn | escalate (wins over deny_when)"),
+        ("deny_when", "{field: blocked, equals: true}", "RULE"),
+        ("blocks_run", "true", "a deny ends the run (default: true)"),
+        ("failed_when", "{field: error, equals: true}", "RULE"),
+    ),
+    "content_safety": (
+        ("safety_category", "harmful", "the category checked"),
+        ("policy_triggered", "content-v1", "the policy that fired"),
+        ("risk_level", "medium", "default: high if blocked, else safe"),
+        ("content_blocked", "{from_result: flagged}", "wins over blocked_when"),
+        ("blocked_when", "{field: flagged, equals: true}", "RULE"),
+        ("failed_when", "{field: error, equals: true}", "RULE"),
+    ),
+    "documents": (
+        ("document_type", "policy", "else the document_type argument"),
+        ("document_status", "{from_result: status}", "parsed | rejected | failed (wins over the two below)"),
+        ("status_field", "status", "shorthand for the line above"),
+        ("outcome", "{field: ok, equals: true}", "RULE: parsed | rejected"),
+        ("chunk_count", "{from_result: chunks}", "chunks produced"),
+        ("failed_when", "{field: error, equals: true}", "RULE"),
+    ),
+    "hitl": (
+        ("hitl_action", "payment_approval", "default: the entry name"),
+        ("hitl_approver_role", "credit-officer", "a role, never a person"),
+        ("timeout_s", "3600", "how long the approval may take"),
+        ("hitl_ticket_id", "{from_result: ticket_id}", "ticket mode"),
+        ("hitl_outcome", "{from_result: decision}", "wait mode: approved | rejected | changed | timed_out"),
+    ),
 }
+
+_COMMENT_COLUMN = 55
+
+_FROM_MESSAGE = re.compile(r"\{from_arg: message\.")
+_TRANSACTION_ARG = re.compile(r"^\{from_arg: ([A-Za-z_][A-Za-z0-9_]*)\.")
 
 
 def _component_sections() -> list[str]:
@@ -162,51 +287,7 @@ def _component_sections() -> list[str]:
     return [name for name in template_sections() if name not in _NOT_COMPONENT]
 
 
-def _parse_notes(section: str) -> dict[str, tuple[bool, str, str]]:
-    """``key -> (required, default if omitted, what it is)``, read from that section's table."""
-    banner, body = template_sections()[section]
-    raw: dict[str, list] = {}
-    current: str | None = None
-    for line in banner + body:
-        if not line.startswith("#"):
-            current = None
-            continue
-        found = _TABLE_ROW.match(line)
-        if found:
-            current = found.group(1)
-            raw[current] = [found.group(2) == "REQUIRED", found.group(3).strip()]
-            continue
-        text = line.lstrip("#").strip()
-        if text.startswith(("SET BY SDK", "EXAMPLE", "key ", "─", "Allowed keys")):
-            current = None
-            continue
-        if current and re.match(r"^#\s{20,}\S", line):
-            raw[current][1] += "  " + text
-
-    notes: dict[str, tuple[bool, str, str]] = {}
-    for key, (is_required, text) in raw.items():
-        parts = re.split(r"\s{2,}", text.strip(), maxsplit=1)
-        default = re.sub(r"\s+", " ", parts[0]).strip() if len(parts) > 1 else ""
-        what = re.sub(r"\s+", " ", parts[1] if len(parts) > 1 else parts[0]).strip()
-        if default.startswith("—") or default == "(FIXED)":
-            default = ""
-        notes[key] = (is_required, default, what)
-    return notes
-
-
-def key_notes() -> dict[str, tuple[bool, str]]:
-    """Every key of every section, with the request-context keys they all accept."""
-    merged = _parse_notes("request")
-    for section in SECTIONS:
-        for key, note in _parse_notes(section).items():
-            merged.setdefault(key, note)
-    merged.setdefault("failed_when", (False, "a returned value that means the call failed"))
-    merged.setdefault("context_from", (False, "read the value from an argument or the request"))
-    return merged
-
-
-#: keys the owner must decide, per kind, beyond the REQUIRED ones. Everything else is
-#: derived during the run (ids, counts, retries, context) and is not written to the file.
+#: the keys `gernas config explain` suggests when an entry leaves them out
 _OWNER_KEYS = {
     "use_case": ("transaction_id", "failed_when", "business_outcome"),
     "agent": ("failed_when",),
@@ -226,75 +307,108 @@ _OWNER_KEYS = {
 }
 
 
-def _kept_keys(section: str) -> list[str]:
-    """The keys that belong in the project file: REQUIRED first, then the owner's own facts."""
-    kind = SECTIONS[section]
-    allowed = allowed_keys(kind)
-    required = set(_REQUIRED_BY_KIND.get(kind, ()))
-    own = _parse_notes(section)
-    first = [key for key in own if key in required and key in allowed]
-    then = [key for key in own if key not in required and key in _OWNER_KEYS.get(kind, ()) and key in allowed]
-    extra = [key for key in _OWNER_KEYS.get(kind, ()) if key in allowed and key not in own]
-    return first + then + extra
+def _entry(
+    section: str,
+    name: str,
+    *,
+    overrides: dict[str, str] | None = None,
+    example: bool = False,
+    llms: list[str] | None = None,
+) -> list[str]:
+    """One entry with every key the owner can supply, all live YAML; only comments carry ``#``.
 
+    *overrides* (from the scan) replace the example values. A use case's or context's
+    ``{from_arg: message.…}`` examples follow the argument its ``transaction_id`` override
+    names, so they read as this function's code. ``llm:`` names the first entry of *llms*
+    and is left out when the file has none — it must point at an entry that exists.
+    """
+    overrides = overrides or {}
+    required = set(_REQUIRED_BY_KIND.get(SECTIONS[section], ()))
+    argument = _TRANSACTION_ARG.match(overrides.get("transaction_id", ""))
 
-def _shorten(text: str, limit: int = 120) -> str:
-    """First sentence, capped, so a comment stays one readable line."""
-    text = text.split(". ")[0].rstrip(".")
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
-
-
-def _entry(section: str, name: str, *, active: bool, overrides: dict[str, str] | None = None) -> list[str]:
-    """One entry with only what the owner must supply: REQUIRED keys and their own facts."""
-    notes = key_notes()
-    values = {**_EXAMPLE_VALUES, **(overrides or {})}
-
-    rows: list[tuple[str, bool, str]] = []
-    for key in _kept_keys(section):
-        is_required, _default, _what = notes[key]
-        value = values.get(key, "")
-        if value == "<the entry name>":
+    rows: list[tuple[str, str]] = []
+    for key, value, what in _ENTRY_KEYS[section]:
+        if key == "llm":
+            if not llms:
+                continue
+            value = llms[0]
+        value = overrides.get(key, value)
+        if value == _NAME:
             value = name
-        body = f"    {key}: {value}".rstrip() if value else f"    {key}:"
-        rows.append((body, is_required, key))
-    width = max(len(body) for body, _, _ in rows) + 2
+        if argument:
+            value = _FROM_MESSAGE.sub("{from_arg: " + argument.group(1) + ".", value)
+        label = "REQUIRED" if key in required else "optional"
+        rows.append((f"    {key}: {value}", f"# {label} — {what}"))
 
-    live = [body for body, keep, _ in rows if keep]
-    head = f"  {name}: {{}}" if active and not live else f"  {name}:"
-    head += (
-        "   # the function you decorate, or the name you pass to @gernas.trace"
-        if active
-        else "   # EXAMPLE — rename it to your function, then delete the \"# \" on this block"
-    )
+    head = f"  {_quoted(name)}:"
+    if example:
+        role = _EXAMPLE_NAMES[section][1]
+        note = f"{EXAMPLE_MARK} — rename to your {role} function, or delete this entry"
+    else:
+        note = "# the function you decorate, or the name you pass to @gernas.trace"
+    # one comment column for the whole file, unless an entry's own lines are longer
+    width = max(_COMMENT_COLUMN, len(head) + 2, *(len(body) + 2 for body, _ in rows))
+    return [f"{head:<{width}}{note}", *(f"{body:<{width}}{comment}" for body, comment in rows)]
 
-    out = [head if active else "  # " + head.strip()]
-    for body, keep, key in rows:
-        is_required, _default, what = notes[key]
-        label = "REQUIRED" if is_required else "fill if it applies"
-        line = f"{body:<{width}} # {label} — {_shorten(what)}"
-        # keep the key's indentation inside the comment, so deleting "# " gives valid YAML
-        out.append(line if (active and keep) else "  # " + line[2:].rstrip())
+
+def _quoted(name: str) -> str:
+    """*name* as a YAML key: plain when it is safe, quoted otherwise."""
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]*", name) else f'"{name}"'
+
+
+def _component_section(
+    section: str,
+    entries: list[tuple[str, dict[str, str]]],
+    *,
+    taken: set[str] = frozenset(),
+    llms: list[str] | None = None,
+) -> list[str]:
+    """A section with the scanned entries, or its live example entry when there are none.
+
+    The example is left out when its name is *taken* — by a function of the project, or
+    by an entry of another section — so it can never configure real code by accident.
+    """
+    banner, _body = template_sections()[section]
+    out = ["", *banner]
+    if entries:
+        out.append(f"{section}:")
+        for name, overrides in entries:
+            out += _entry(section, name, overrides=overrides, llms=llms)
+        return out
+    name = _EXAMPLE_NAMES[section][0]
+    if name in taken:
+        return [*out, f"{section}: {{}}"]
+    return [*out, f"{section}:", *_entry(section, name, example=True, llms=llms)]
+
+
+def _llm_names(grouped: dict[str, list[tuple[str, dict[str, str]]]], taken: set[str]) -> list[str]:
+    """The entries the file will have under ``llms:`` — what an agent's ``llm:`` may name."""
+    if grouped.get("llms"):
+        return [name for name, _ in grouped["llms"]]
+    example = _EXAMPLE_NAMES["llms"][0]
+    return [] if example in taken else [example]
+
+
+def _component_sections_text(
+    grouped: dict[str, list[tuple[str, dict[str, str]]]], functions: set[str] = frozenset()
+) -> list[str]:
+    """Every component section: the scanned entries, else one live example each."""
+    taken = set(functions) | {name for entries in grouped.values() for name, _ in entries}
+    llms = _llm_names(grouped, taken)
+    out: list[str] = []
+    for section in _component_sections():
+        out += _component_section(section, grouped.get(section, []), taken=taken, llms=llms)
     return out
 
 
-def _component_section(section: str, entries: list[tuple[str, dict[str, str]]]) -> list[str]:
-    """A section with the scanned entries, or one commented example when there are none."""
-    banner, _body = template_sections()[section]
-    if entries:
-        out = ["", *banner, f"{section}:"]
-        for name, overrides in entries:
-            out += _entry(section, name, active=True, overrides=overrides)
-        return out
-    # no "{}" here: uncommenting the example below must be enough to make it live
-    out = ["", *banner, f"{section}:"]
-    return out + _entry(section, _EXAMPLE_NAMES[section], active=False)
-
-
-def _by_section(names: list[str], roots: set[str] | None = None) -> dict[str, list[tuple[str, dict[str, str]]]]:
+def _by_section(
+    names: list[str], roots: set[str] | None = None, arguments: dict[str, str] | None = None
+) -> dict[str, list[tuple[str, dict[str, str]]]]:
     """``section -> [(name, overrides)]`` for the functions the scan found.
 
     A name in *roots* (a route, a queue handler, the function ``__main__`` calls) is the
-    request root whatever it is called, so it always goes under ``use_cases:``.
+    request root whatever it is called, so it always goes under ``use_cases:``. A use
+    case's ``transaction_id`` is read from its first argument (*arguments*), when known.
     """
     grouped: dict[str, list[tuple[str, dict[str, str]]]] = {}
     for name in names:
@@ -303,6 +417,9 @@ def _by_section(names: list[str], roots: set[str] | None = None) -> dict[str, li
         for line in lines:
             key, _, value = line.partition(": ")
             overrides[key] = value
+        argument = (arguments or {}).get(name)
+        if section in ("use_cases", "context") and argument:
+            overrides["transaction_id"] = f"{{from_arg: {argument}.transactionId}}"
         grouped.setdefault(section, []).append((name, overrides))
     return grouped
 
@@ -398,9 +515,7 @@ def render(names: list[str], project: str) -> str:
     out += ["", *blocks["application"][0][:3], *_fill_identity(blocks["application"][1], identity)]
     out += ["", *blocks["export"][0][:3], *_export_block(blocks["export"][1], "jsonl", "grpc", None)]
     out += ["", *blocks["auto"][0][:3], *_fill_clients(blocks["auto"][1], ["azure_openai"])]
-    grouped = _by_section(names)
-    for section in _component_sections():
-        out += _component_section(section, grouped.get(section, []))
+    out += _component_sections_text(_by_section(names))
     return "\n".join(out) + "\n"
 
 
@@ -500,26 +615,6 @@ def _slug(project: str) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", project.lower()).strip("-") or "my-service"
 
 
-#: sections a project without an adapter always gets, as a commented example
-_PLAIN_SECTIONS = ("use_cases",)
-
-
-def relevant_sections(project: object | None, adapter: bool) -> set[str]:
-    """Sections worth a commented example in a new file — the rest are listed in one line."""
-    if adapter:
-        return set()
-    wanted = set(_PLAIN_SECTIONS)
-    if project is None:
-        return wanted | {"tools", "retrievers"}
-    if getattr(project, "tool", False):
-        wanted.add("tools")
-    if getattr(project, "retrieval", False):
-        wanted.add("retrievers")
-    if getattr(project, "guardrail", False):
-        wanted.add("guardrails")
-    return wanted
-
-
 def render_profile(
     *,
     project: str,
@@ -529,19 +624,21 @@ def render_profile(
     identity: dict[str, str],
     llm_clients: list[str],
     names: list[str],
-    sections: set[str] | None = None,
     unconfirmed: set[str] | None = None,
     roots: set[str] | None = None,
+    functions: set[str] | None = None,
+    arguments: dict[str, str] | None = None,
 ) -> str:
     """The ``gernas.yaml`` for one set of answers, composed from the shipped template.
 
-    Only the sections that have an entry, plus the ones in *sections*, are written; every
-    other section is named in a closing comment with the command that adds it.
+    Every component section is written with every key the owner can supply, as live
+    YAML: the scanned functions as entries, else one example entry per section. An
+    example whose name is one of the project's *functions* is left out, so it never
+    configures real code. *arguments* maps a function to its first argument.
     """
     blocks = template_sections()
     adapter = dict((key, hint) for key, _, hint in _PROFILES)[profile]
     _label, exporter, transport, _endpoint = dict((key, rest) for key, *rest in _EXPORTS)[export]
-    shown = relevant_sections(None, bool(adapter)) if sections is None else set(sections)
 
     out = _header("# Gernas SDK config file — generated by `gernas init` (guided set-up).", stamp=True)
     out += ["", "schema_version: 1"]
@@ -564,30 +661,27 @@ def render_profile(
         else:
             out += [
                 "#",
-                "# No @gernas.trace functions were found, so no component sections are needed.",
-                "# Add one (agents:, tools:, retrievers:, …) only for a call the adapter cannot see.",
+                "# No @gernas.trace functions were found, so the sections below hold examples only.",
+                "# Keep an entry only for a call the adapter cannot see.",
             ]
 
-    grouped = _by_section(names, roots or set())
-    left_out: list[str] = []
-    for section in _component_sections():
-        if section in grouped or section in shown:
-            out += _component_section(section, grouped.get(section, []))
-        else:
-            left_out.append(section)
-
+    grouped = _by_section(names, roots or set(), arguments)
     if not adapter and not grouped:
         out += [
             "",
             "# No @gernas.trace functions were found yet. Run `gernas instrument .` (menu step 2) to",
             "# decorate your entry point, then `gernas sync .` (menu step 3) adds its entry here.",
         ]
-    if left_out:
-        out += [
-            "",
-            "# Other sections you can add when the code needs them: " + ", ".join(left_out) + ".",
-            "# `gernas sync .` adds them for you; `gernas guide yaml` explains each one.",
-        ]
+    out += [
+        "",
+        "# Every section below lists every key you can set. An entry marked EXAMPLE is live",
+        "# config: rename it to your function and change its values, or delete it. Delete the",
+        "# keys you do not need. REQUIRED keys must stay — without them the function runs untraced.",
+        "# A value is fixed (tool_type: api), read from an argument ({from_arg: message.id}) or",
+        "# read from the result ({from_result: status}). A RULE is {field: <path>, <condition>: <value>}",
+        "# with one of: equals, not_equals, in, present, empty, gte, lte.",
+    ]
+    out += _component_sections_text(grouped, functions or set())
     return "\n".join(out) + "\n"
 
 
@@ -698,9 +792,17 @@ def guided(
             print("  Calls through these SDKs are traced with no code (tokens, latency, model).")
         llm_clients = _clients(detected_clients if yes else _ask("Choose (comma-separated)", detected_clients))
 
-    adapter = dict((key, hint) for key, _, hint in _PROFILES)[profile]
+    from gernas.cli.sync import _first_argument
+
     roots = {r.name for r in found.roots}
-    names = list(dict.fromkeys(s.explicit_name or s.function for s in found.traced if s.decorator == "trace"))
+    traced = [s for s in found.traced if s.decorator == "trace"]
+    names = list(dict.fromkeys(s.explicit_name or s.function for s in traced))
+    arguments = {}
+    for site in traced:
+        argument = _first_argument(found, site.qualified, site.function)
+        if argument:
+            arguments.setdefault(site.explicit_name or site.function, argument)
+    functions = {name.split(".")[-1] for name in getattr(found, "functions", {})}
     text = render_profile(
         project=project_name,
         profile=profile,
@@ -709,9 +811,10 @@ def guided(
         identity=identity_out,
         llm_clients=llm_clients,
         names=names,
-        sections=relevant_sections(found, bool(adapter)),
         unconfirmed=unconfirmed,
         roots=roots,
+        functions=functions | set(names),
+        arguments=arguments,
     )
     backup = _backup(output) if force else None
     with open(output, "w", encoding="utf-8") as stream:

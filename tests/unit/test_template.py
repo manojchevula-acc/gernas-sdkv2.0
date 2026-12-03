@@ -128,30 +128,70 @@ def test_every_preset_generates_a_valid_file(tmp_path, monkeypatch):
         assert settings.validate(target / "gernas.yaml") == [], preset
 
 
-def test_the_generated_file_omits_derived_keys():
+def test_the_generated_file_omits_the_keys_the_sdk_works_out():
     text = _render()
     for derived in (
-        "agent_id",
-        "agent_name",
-        "agent_version",
-        "framework",
-        "step_id",
-        "attempt_number",
-        "plan_id",
-        "session_id",
-        "task_id",
-        "context_from",
-        "principal_type",
-        "tenant",
-        "department",
-        "user_id",
+        "agent_run_id",
+        "parent_run_id",
+        "delegation_path",
+        "termination_reason",
+        "step_count",
         "model_version",
-        "tool_id",
-        "tool_version",
-        "top_k",
+        "token_input",
+        "estimated_cost",
+        "result_count",
+        "ranking_score",
+        "source_id",
+        "document_version",
+        "plan_step_count",
+        "request_size_bytes",
+        "memory_size_bytes",
+        "execution_status",
     ):
         assert f"    {derived}:" not in text
-        assert f"  # {derived}:" not in text
+
+
+def test_every_section_lists_every_key_the_owner_can_supply_as_live_yaml():
+    text = _render()
+    catalogue_text = text.split("# Every section below lists every key")[1]
+    assert "\n  # " not in catalogue_text  # only comments to the right of a value carry "#"
+    for section, rows in init._ENTRY_KEYS.items():
+        kind = settings.SECTIONS[section]
+        for key, _value, _what in rows:
+            assert key in settings.allowed_keys(kind), (section, key)
+        block = catalogue_text.split(f"\n{section}:")[1].split("\n\n")[0]
+        for key, _value, _what in rows:
+            assert f"\n    {key}: " in block, (section, key)
+
+
+def test_required_keys_are_labelled_required():
+    text = _render()
+    assert "    agent_type: worker" in text
+    line = next(line for line in text.splitlines() if line.startswith("    agent_type:"))
+    assert "# REQUIRED" in line
+    line = next(line for line in text.splitlines() if line.startswith("    agent_name:"))
+    assert "# optional" in line
+
+
+def test_an_example_never_takes_the_name_of_a_project_function(tmp_path):
+    # lookup_customer is the tools example; a project function of that name must not
+    # silently inherit the example values
+    text = _render(names=[], functions={"lookup_customer"})
+    assert "  lookup_customer:" not in text
+    assert "tools: {}" in text
+    target = tmp_path / "gernas.yaml"
+    target.write_text(text, encoding="utf-8")
+    assert settings.validate(target) == []
+
+
+def test_an_agent_llm_names_an_llms_entry_that_exists(tmp_path):
+    text = _render(names=["chat_llm"])  # a scanned llms entry replaces the gpt-4o example
+    assert "    llm: chat_llm" in text
+    target = tmp_path / "gernas.yaml"
+    target.write_text(text, encoding="utf-8")
+    assert settings.validate(target) == []
+    text = _render(names=[], functions={"gpt-4o"})  # no llms entry at all: no llm: key
+    assert "    llm:" not in text
 
 
 def test_the_generated_file_keeps_the_owner_facts():

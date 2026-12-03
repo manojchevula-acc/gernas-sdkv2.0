@@ -134,26 +134,26 @@ def test_defaults_nobody_typed_are_marked_for_the_platform_team(tmp_path):
     assert "environment: ${GERNAS_ENVIRONMENT:-dev}\n" in text  # dev is a real laptop answer
 
 
-def test_the_new_file_only_has_the_sections_the_code_needs(tmp_path):
-    text = open(_init(_plain(tmp_path)), encoding="utf-8").read()
-    body = [line for line in text.splitlines() if not line.startswith("#")]
-    assert "use_cases:" in body and "tools:" in body and "retrievers:" in body
-    assert "hitl:" not in body and "planning:" not in body
-    assert "# Other sections you can add when the code needs them:" in text
-    assert len(text.splitlines()) < 160
-
-
-def test_uncommenting_an_example_gives_a_valid_entry(tmp_path):
+def test_the_new_file_has_every_section_with_live_examples(tmp_path):
     path = _init(_plain(tmp_path))
-    lines = open(path, encoding="utf-8").read().splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("  # handle_message:"))
-    end = start + 1
-    while end < len(lines) and lines[end].startswith("  #   "):
-        end += 1
-    # exactly what the comment says: rename it, then delete the "# " on the block
-    lines[start] = "  run_batch:"
-    lines[start + 1] = lines[start + 1].replace("  # ", "  ", 1).replace("message.transactionId", "item.id")
-    open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    text = open(path, encoding="utf-8").read()
+    body = [line for line in text.splitlines() if not line.startswith("#")]
+    for section in init._ENTRY_KEYS:
+        assert any(line.startswith(f"{section}:") for line in body), section
+    assert "# Other sections you can add" not in text
+    assert settings.validate(path) == []
+    catalogue = settings.load(path)
+    assert catalogue.kind_of("approve_payment") == "hitl"  # the example is live config
+    # lookup_customer is a function of this project, so the tools example is left out
+    assert catalogue.get("lookup_customer") is None
+
+
+def test_renaming_an_example_gives_a_valid_entry(tmp_path):
+    path = _init(_plain(tmp_path))
+    text = open(path, encoding="utf-8").read()
+    # exactly what the comment says: rename it to your function and change its values
+    text = text.replace("  handle_message:", "  run_batch:", 1).replace("message.transactionId", "item.id", 1)
+    open(path, "w", encoding="utf-8").write(text)
     assert settings.validate(path) == []
     catalogue = settings.load(path)
     assert catalogue.get("run_batch").values["transaction_id"] == {"from_arg": "item.id"}
@@ -262,11 +262,12 @@ def test_sync_adds_a_hand_decorated_function_and_keeps_every_comment(tmp_path):
     assert settings.load(path).kind_of("lookup_customer") == "tool"
     kept = [line for line in before.splitlines() if line.startswith("#  ")]
     assert all(line in after for line in kept)  # banners and notes survive
-    assert "# lookup_customer:   # EXAMPLE" not in after  # the example gave way to the real entry
+    assert "lookup_customer:" in after and "# EXAMPLE" not in after.split("lookup_customer:")[1].splitlines()[0]
+    assert "tools: {}" not in after  # the section holds the real entry now
 
 
-def test_sync_adds_a_missing_section_in_template_order(tmp_path):
-    path = _init(_graph(tmp_path))  # adapter profile: no component sections at all
+def test_sync_replaces_the_example_of_the_section_it_adds_to(tmp_path):
+    path = _init(_graph(tmp_path))  # adapter profile: every section holds its example
     api = (tmp_path / "api.py").read_text(encoding="utf-8")
     (tmp_path / "api.py").write_text(
         "import gernas\n" + api.replace("async def", "@gernas.trace\nasync def"), encoding="utf-8"
@@ -274,8 +275,22 @@ def test_sync_adds_a_missing_section_in_template_order(tmp_path):
     assert sync.main([str(tmp_path), "--yes"]) == 0
     text = open(path, encoding="utf-8").read()
     assert settings.validate(path) == []
-    assert text.index("use_cases:") < text.index("# Other sections you can add")
-    assert "use_cases," not in text.split("# Other sections you can add")[1]
+    assert settings.load(path).kind_of("handle_check") == "use_case"
+    assert "  handle_message:" not in text  # the use_cases example gave way to the real entry
+    assert "  lc_compliance:" in text  # other sections keep theirs
+
+
+def test_sync_takes_over_an_example_that_has_the_functions_name(tmp_path):
+    path = _init(tmp_path, "plain")  # no code yet: every example is written
+    assert "  make_plan:" in open(path, encoding="utf-8").read()  # the planning example
+    (tmp_path / "job.py").write_text(
+        "import gernas\n\n\n@gernas.trace\ndef make_plan(item):\n    return []\n", encoding="utf-8"
+    )
+    assert sync.main([str(tmp_path), "--yes"]) == 0
+    text = open(path, encoding="utf-8").read()
+    assert settings.validate(path) == []
+    head = next(line for line in text.splitlines() if line.startswith("  make_plan:"))
+    assert "# EXAMPLE" not in head  # a real entry now, not the example's values
 
 
 def test_sync_writes_nothing_without_a_yes(tmp_path, monkeypatch):
@@ -435,7 +450,7 @@ def test_sync_keeps_code_order_uses_the_real_argument_and_drops_stale_notes(tmp_
     path = _init(tmp_path, "fastapi")
     assert instrument.main([str(tmp_path), "--yes"]) == 0
     text = open(path, encoding="utf-8").read()
-    assert text.index("  handle_check: {}") < text.index("  status: {}")
+    assert text.index("  handle_check:") < text.index("  status:")
     assert "{from_arg: payload.transactionId}" in text and "{from_arg: request.transactionId}" in text
     assert "No @gernas.trace functions were found" not in text
 

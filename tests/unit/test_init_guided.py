@@ -42,12 +42,15 @@ def test_every_answer_combination_writes_a_valid_file(tmp_path, profile, export)
 
 
 @pytest.mark.parametrize("profile", ["1", "2", "3"])
-def test_adapter_profiles_write_no_component_sections_on_their_own(profile):
+def test_adapter_profiles_still_write_every_section_as_an_example(tmp_path, profile):
     text = _profile(profile, "1")
-    body = [line.strip() for line in text.splitlines() if not line.lstrip().startswith("#")]
-    for section in ("use_cases:", "agents:", "tools:", "retrievers:"):
-        assert section not in body  # comments may mention them; no section is written
+    for section in init._ENTRY_KEYS:
+        assert f"\n{section}:" in text, section
     assert "The adapter instruments the run" in text
+    assert "the sections below hold examples only" in text
+    target = tmp_path / "gernas.yaml"
+    target.write_text(text, encoding="utf-8")
+    assert settings.validate(target) == []
 
 
 @pytest.mark.parametrize("profile", ["1", "2", "3"])
@@ -152,7 +155,7 @@ def test_every_section_of_the_generated_file_has_a_comment_above_it():
         if line[:1].isalpha() and line.endswith(":") and not lines[i - 1].lstrip().startswith("#")
     ]
     assert bare == []
-    assert len(lines) <= 520
+    assert len(lines) <= 420
 
 
 def test_a_preset_runs_without_asking_anything(monkeypatch, tmp_path):

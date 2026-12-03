@@ -121,13 +121,22 @@ def _signals(source: str) -> object | None:
 
 def analyse(config: str, source: str = ".") -> Report:
     """Build the report for *config*, scanning *source* for adapter calls."""
+    from gernas.cli.sync import example_names
+
     catalogue = load(config)
-    use_cases = catalogue.of_kind("use_case")
-    agents = catalogue.of_kind("agent")
-    tools = catalogue.of_kind("tool")
-    retrievers = catalogue.of_kind("retrieval")
-    guardrails = catalogue.of_kind("guardrail")
-    llms = catalogue.of_kind("llm")
+    with open(config, encoding="utf-8") as stream:
+        examples = example_names(stream.read().splitlines())
+
+    def configured(kind: str) -> list:
+        # an EXAMPLE entry is a placeholder written by `gernas init`, not configured code
+        return [c for c in catalogue.of_kind(kind) if c.name not in examples]
+
+    use_cases = configured("use_case")
+    agents = configured("agent")
+    tools = configured("tool")
+    retrievers = configured("retrieval")
+    guardrails = configured("guardrail")
+    llms = configured("llm")
     adapter = _adapter_used(source)
     # YAML 1.1 reads ``off`` as the boolean False, so normalise before comparing
     exporter = str(catalogue.export.get("exporter", "otlp")).lower()

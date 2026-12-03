@@ -26,7 +26,7 @@
 #
 #  HOW TO USE IT — six steps
 #    1. Copy this file to your project root as `gernas.yaml`
-#         (or run `gernas` and choose 1 — it writes the subset you need from this file,
+#         (or run `gernas` and choose 1 — it writes every section with every key you can set,
 #          or run:  gernas init . --template for the whole thing)
 #    2. Fill in `application:` — the five ids are MANDATORY.
 #    3. Walk through ONE request in your code and list the functions that answer

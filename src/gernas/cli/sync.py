@@ -28,6 +28,8 @@ def missing(config: str, source: str = ".") -> list[tuple[str, str, dict[str, st
     from gernas.cli.project import detect
 
     catalogue = load(config)
+    with open(config, encoding="utf-8") as stream:
+        examples = example_names(stream.read().splitlines())
     project = detect(source)
     roots = {r.name for r in project.roots} | {r.name.split(".")[-1] for r in project.roots}
     out: list[tuple[str, str, dict[str, str], str]] = []
@@ -35,8 +37,9 @@ def missing(config: str, source: str = ".") -> list[tuple[str, str, dict[str, st
     for site in project.traced:
         if site.decorator != "trace" or site.kind:
             continue  # a removed decorator is check's business; kind= in code needs no entry
-        if catalogue.find(*site.candidates) is not None:
-            continue
+        matched = catalogue.find(*site.candidates)
+        if matched is not None and matched not in examples:
+            continue  # an EXAMPLE entry of the same name is replaced, never used for real code
         name = site.display_name
         if name in seen:
             continue
@@ -103,17 +106,67 @@ def _without_stale_notes(lines: list[str]) -> list[str]:
     return out
 
 
-def _drop_example(lines: list[str], index: int) -> None:
-    """Remove the commented EXAMPLE entry under the header at *index* — a real entry replaces it."""
-    start = index + 1
-    while start < len(lines) and lines[start].startswith("  ") and not lines[start].startswith("  # "):
-        start += 1  # skip live entries already in the section
-    if start >= len(lines) or "# EXAMPLE" not in lines[start]:
-        return
+#: the first line of an example entry: live (``  name:  # EXAMPLE …``) or, in files
+#: written before examples were live, commented (``  # name:  # EXAMPLE …``)
+_LIVE_EXAMPLE = re.compile(r"^  (\"?)([^\s\"#][^\"]*?)\1:\s+# EXAMPLE\b")
+_COMMENTED_EXAMPLE = re.compile(r"^  # \S.*# EXAMPLE\b")
+
+
+def example_names(lines: list[str]) -> set[str]:
+    """The names of the live EXAMPLE entries in a file."""
+    return {found.group(2) for line in lines if (found := _LIVE_EXAMPLE.match(line))}
+
+
+def _example_end(lines: list[str], start: int) -> int:
+    """The index after the example entry that starts at *start*."""
+    body = "    " if _LIVE_EXAMPLE.match(lines[start]) else "  #   "
     end = start + 1
-    while end < len(lines) and lines[end].startswith("  #   "):
+    while end < len(lines) and lines[end].startswith(body):
         end += 1
-    del lines[start:end]
+    return end
+
+
+def _drop_example(lines: list[str], index: int) -> None:
+    """Remove the EXAMPLE entry of the section whose header is at *index* — a real entry replaces it."""
+    start = index + 1
+    while start < len(lines) and lines[start].startswith("  "):
+        if _LIVE_EXAMPLE.match(lines[start]) or _COMMENTED_EXAMPLE.match(lines[start]):
+            del lines[start : _example_end(lines, start)]
+            return
+        start += 1
+
+
+def _drop_named_example(lines: list[str], name: str) -> None:
+    """Remove a live EXAMPLE entry called *name* from whichever section holds it.
+
+    A section left without entries becomes ``section: {}`` so the file stays valid.
+    """
+    for start, line in enumerate(lines):
+        found = _LIVE_EXAMPLE.match(line)
+        if found and found.group(2) == name:
+            del lines[start : _example_end(lines, start)]
+            header = start - 1
+            while header >= 0 and not re.match(r"^[a-z_]+:", lines[header]):
+                header -= 1
+            follows = lines[header + 1] if header + 1 < len(lines) else ""
+            if header >= 0 and not follows.startswith("  "):
+                lines[header] = lines[header].split(":")[0] + ": {}"
+            return
+
+
+def _section_names(lines: list[str], section: str) -> list[str]:
+    """The entry names under *section* in the file."""
+    header = _section_header(lines, section)
+    if header is None:
+        return []
+    names = []
+    for line in lines[header[0] + 1 :]:
+        if not line.startswith("  "):
+            break
+        found = re.match(r"^  (\"?)([^\s\"#][^\"]*?)\1:", line)
+        if found:
+            names.append(found.group(2))
+    return names
 
 
 def _update_footer(lines: list[str], section: str) -> None:
@@ -164,7 +217,8 @@ def add_entries(text: str, entries: list[tuple[str, str, dict[str, str], str]]) 
     by_hand: list[str] = []
     # each entry goes right under its section header, so adding them last-first keeps code order
     for name, section, overrides, _where in reversed(entries):
-        body = _entry(section, name, active=True, overrides=overrides)
+        _drop_named_example(lines, name)
+        body = _entry(section, name, overrides=overrides, llms=_section_names(lines, "llms"))
         header = _section_header(lines, section)
         if header is not None:
             index, empty = header
