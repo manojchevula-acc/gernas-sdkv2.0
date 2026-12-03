@@ -298,7 +298,7 @@ def kyc_worker(application):
 def fetch_customer_profle(application):
     return {}
 
-@gernas.trace_tool("legacy", tool_type="api")
+@gernas.trace_tool("legacy", tool_type="api")  # removed form: config check must report it
 def legacy():
     return {}
 '''
@@ -313,7 +313,8 @@ def test_cli_check_finds_names_missing_from_the_file_and_unused_entries(tmp_path
     assert "'fetch_customer_profle' is not in gernas.yaml (did you mean 'fetch_customer_profile'?)" in captured.err
     assert "app.py:8" in captured.err
     assert "'load_session' is declared but no @gernas.trace uses it" in captured.out
-    assert "uses the older @gernas.trace_tool" in captured.out
+    assert "app.py:12: @gernas.trace_tool was removed" in captured.err
+    assert "use @gernas.trace and put 'legacy' under `tools:` in gernas.yaml" in captured.err
 
 
 def test_cli_check_enforces_the_names_registry(tmp_path):
@@ -322,6 +323,20 @@ def test_cli_check_enforces_the_names_registry(tmp_path):
     write(tmp_path, BASE + f"names: {{registry: {names.as_posix()}}}\n")
     report = config_cli.check(str(tmp_path))
     assert any("'reasoning' is not in the approved names registry" in e for e in report["errors"])
+
+
+def test_cli_check_fails_on_a_file_the_instrumentation_left_unimportable(tmp_path):
+    write(tmp_path, BASE)
+    (tmp_path / "future.py").write_text(
+        "import gernas\nfrom __future__ import annotations\n\n\n@gernas.trace\ndef reasoning():\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "noimport.py").write_text(
+        "from x import gernas_telemetry\n\n\n@gernas.trace\ndef kyc_worker():\n    pass\n", encoding="utf-8"
+    )
+    errors = config_cli.check(str(tmp_path))["errors"]
+    assert any(e.startswith("future.py: line 2: from __future__ imports must occur") for e in errors)
+    assert any(e.startswith("noimport.py: line 4: uses gernas without `import gernas`") for e in errors)
 
 
 def test_cli_explain_shows_every_value_and_its_source(tmp_path, capsys):

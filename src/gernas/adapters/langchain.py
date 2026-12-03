@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
@@ -36,7 +37,7 @@ from gernas.decorators.agent import AgentRun, start_run
 from gernas.decorators.llm import extract_usage, record_usage
 from gernas.decorators.planning import OpenStep, open_step
 from gernas.decorators.retrieval import first_score, first_source
-from gernas.run_state import RunState, current_run, error_category
+from gernas.run_state import RunState, bind, current_run, error_category
 from gernas.tracer import get_tracer, safe_set
 from gernas.utils.hashing import fingerprint, payload_size
 
@@ -50,6 +51,18 @@ except ImportError as exc:  # pragma: no cover - only without the extra
 _GRAPH_BOUNDARY_NODES = ("__start__", "__end__")
 
 
+def _graph_control(error: BaseException | None) -> str | None:
+    """LangGraph raises ``GraphBubbleUp`` subclasses for control flow, not failure:
+    ``GraphInterrupt`` pauses the graph for a human (``interrupt()``), ``ParentCommand`` hands
+    control to the parent graph. Returns ``"interrupted"`` / ``"handed_off"``, else ``None``."""
+    if error is None:
+        return None
+    names = {cls.__name__ for cls in type(error).__mro__}
+    if "GraphBubbleUp" not in names:
+        return None
+    return "interrupted" if "GraphInterrupt" in names else "handed_off"
+
+
 @dataclass
 class _Node:
     parent: UUID | None
@@ -61,12 +74,45 @@ class _Node:
     op: str | None = None
     t0: float = field(default_factory=time.perf_counter)
     state: dict = field(default_factory=dict)
+    ctx_token: Any = None  # undoes "this span is current" (see _make_current)
+    run_token: Any = None  # undoes "this run is current"
+
+
+def _reset_quietly(token: Any) -> None:
+    """Undo a ContextVar change. LangChain may end a step in another async context than the one
+    that started it; then the change was confined to a copied context and there is nothing to undo."""
+    try:
+        token.var.reset(token)
+    except (ValueError, RuntimeError, AttributeError):
+        pass
+
+
+def _make_current(node: _Node, span: Any, run: RunState | None) -> None:
+    """Make *span* (and its run) current while LangChain executes this step, so everything the step
+    runs — a patched model client, an ``@gernas.trace`` function, an outgoing HTTP call — nests
+    under it and carries its ``agent_run_id``. Without this those spans start new traces."""
+    try:
+        node.ctx_token = otel_context.attach(trace.set_span_in_context(span))
+        if run is not None and current_run() is not run:
+            node.run_token = bind(run)
+    except Exception:  # noqa: BLE001 - telemetry must never break the chain
+        pass
+
+
+def _release(node: _Node) -> None:
+    if node.run_token is not None:
+        _reset_quietly(node.run_token)
+        node.run_token = None
+    if node.ctx_token is not None:
+        _reset_quietly(node.ctx_token)
+        node.ctx_token = None
 
 
 class GernasCallbackHandler(BaseCallbackHandler):
     """LangChain callback handler producing GERNAS spans (also used for LangGraph)."""
 
     raise_error = False  # a telemetry failure must never break the chain
+    run_inline = True  # run in the step's own context, so _make_current reaches the step's code
 
     def __init__(
         self,
@@ -115,6 +161,10 @@ class GernasCallbackHandler(BaseCallbackHandler):
         with self._lock:
             return self._runs.get(node.root)
 
+    def _run_of(self, node: _Node) -> RunState | None:
+        """The run a node belongs to, also after its root left the table (it ends last)."""
+        return self._run(node) or current_run()
+
     def _pop(self, run_id: UUID) -> _Node | None:
         with self._lock:
             node = self._nodes.pop(run_id, None)
@@ -155,10 +205,12 @@ class GernasCallbackHandler(BaseCallbackHandler):
         node.span, node.op = span, op
         if run is not None and op == SpanName.LLM:
             run.record_step()
+        _make_current(node, span, run)
         return span
 
     @staticmethod
     def _close(node: _Node, error: BaseException | None) -> None:
+        _release(node)
         span = node.span
         try:
             stamp_outcome(span, error)
@@ -189,6 +241,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
                 self._begin_root(node)
                 if node.agent is not None:
                     node.span = node.agent.span
+                    _make_current(node, node.agent.span, node.agent.run)
                 return
             with self._lock:
                 parent_graph_node = self._nodes[node.parent].graph_node if node.parent in self._nodes else None
@@ -201,6 +254,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
                     node.graph_node, "graph_node", parent=self._parent_context(node), run=self._run(node)
                 )
                 node.span = node.step.span
+                _make_current(node, node.step.span, self._run(node))
         except Exception:  # noqa: BLE001
             pass
 
@@ -208,6 +262,15 @@ class GernasCallbackHandler(BaseCallbackHandler):
         node = self._pop(run_id)
         if node is None:
             return
+        _release(node)
+        control = _graph_control(error)
+        if control is not None:
+            # a pause or a hand-off is an expected outcome: the step ends OK, and a pause is
+            # the run's termination reason (it would otherwise read "completed" or "error")
+            run = node.agent.run if node.agent is not None else self._run_of(node)
+            if control == "interrupted" and run is not None:
+                run.set_termination("interrupted")
+            error = None
         try:
             if node.agent is not None:
                 node.agent.end(error)

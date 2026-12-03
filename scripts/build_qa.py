@@ -98,7 +98,7 @@ def overhead_table() -> str:
             rows.append([c(m.group(1)), m.group(2), m.group(3), m.group(4)])
     if not rows:
         raise SystemExit("build_qa: no overhead rows found in reports/overhead_report.md")
-    return table(["Decorator", "p50 added (ms)", "p95 added (ms)", "p99 added (ms)"], rows, "small")
+    return table(["@gernas.trace kind", "p50 added (ms)", "p95 added (ms)", "p99 added (ms)"], rows, "small")
 
 
 def kinds_table() -> str:
@@ -270,8 +270,8 @@ B1 = Aspect("b1", "B. Coverage", "B1. What the decorator covers", "What <code>@g
       kinds_table(), where=c("src/gernas/settings.py")),
     Q("Why one decorator instead of fifteen?",
       "Developers remember one thing. What a function <i>is</i> lives in YAML, so it can be reviewed and changed without touching code.",
-      "<p>The 15 older per-kind decorators still exist and give the same spans; new code uses <code>@gernas.trace</code>.</p>",
-      code('@gernas.trace_tool("appian_callback_post", tool_type="api", failure_from=gernas.failed_on_http_status())   # old\n@gernas.trace("appian_callback_post")                                                                      # new')
+      "<p><code>@gernas.trace</code> is the only decorator. The 15 per-kind decorators were removed in 0.6.0.</p>",
+      code('@gernas.trace_tool("appian_callback_post", tool_type="api", failure_from=gernas.failed_on_http_status())   # removed\n@gernas.trace("appian_callback_post")                                                                      # new')
       + code("tools:\n  appian_callback_post:\n    tool_type: api\n    failed_when: {field: status_code, gte: 500}", "yaml", validate=True)),
     Q("Does it work with async code, generators, streaming and class methods?",
       "Yes.",
@@ -726,8 +726,8 @@ G2 = Aspect("g2", "G. Adoption", "G2. Adoption status", "Where we are today.", [
       "About 25 hand-written telemetry calls (context managers, LLM decorators, thread wrappers, HTTP hooks, configure / flush) became YAML.",
       "", code('# before\n@gernas.trace_use_case(request_type=lambda *a, **k: request_data.get("requested_process"))\ndef trace_request():\n    with gernas.request_context(session_id=message.get("transactionId"), ...):\n        ...\n\n# after\n@gernas.trace\ndef handle_message(message, tokenizer, application_properties=None): ...')),
     Q("What about code that uses the older decorators?",
-      "It keeps working and produces the same spans. Migration is optional and mechanical (a mapping table in the guide).",
-      "", code('@gernas.trace_agent("lc_compliance", agent_type="worker")   # old, still works\n@gernas.trace("lc_compliance")                              # new + agents.lc_compliance in YAML')),
+      "It no longer imports: the per-kind decorators were removed in 0.6.0. <code>gernas config check .</code> names each one and its replacement; the guide has the full mapping table.",
+      "", code('@gernas.trace_agent("lc_compliance", agent_type="worker")   # removed in 0.6.0\n@gernas.trace("lc_compliance")                              # use this + agents.lc_compliance in YAML')),
 ])
 
 G3 = Aspect("g3", "G. Adoption", "G3. Quality of the SDK", "How we know it works.", [

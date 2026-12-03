@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from gernas.cli.scan import SKIP_DIRS, TraceSite, scan
+from gernas.cli.scan import SKIP_DIRS, TraceSite, is_trace_decorator, scan
 
 #: top-level import -> framework key. Order matters for :attr:`Project.profile`.
 _FRAMEWORK_IMPORTS = {
@@ -188,13 +188,7 @@ def _route(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
 
 
 def _has_trace(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for decorator in node.decorator_list:
-        target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        if isinstance(target, ast.Attribute) and target.attr == "trace":
-            return True
-        if isinstance(target, ast.Name) and target.id == "trace":
-            return True
-    return False
+    return any(is_trace_decorator(decorator) for decorator in node.decorator_list)
 
 
 def _main_calls(tree: ast.AST) -> list[str]:
@@ -282,9 +276,18 @@ def _builds(tree: ast.AST, lines: list[str], path: Path, frameworks: set[str]) -
 
 def _clients(imports: set[str], names: set[str], text: str) -> list[str]:
     found: list[str] = []
-    if "AzureOpenAI" in names or "AsyncAzureOpenAI" in names or "AzureChatOpenAI" in names or "AzureOpenAI(" in text:
+    azure = {
+        "AzureOpenAI",
+        "AsyncAzureOpenAI",
+        "AzureChatOpenAI",
+        "AzureOpenAIChatClient",  # Microsoft Agent Framework
+        "AzureOpenAIResponsesClient",
+        "AzureOpenAIAssistantsClient",
+        "AzureAIAgentClient",
+    }
+    if names & azure or "AzureOpenAI(" in text:
         found.append("azure_openai")
-    elif "openai" in imports or "ChatOpenAI" in names:
+    elif "openai" in imports or names & {"ChatOpenAI", "OpenAIChatClient", "OpenAIResponsesClient"}:
         found.append("openai")
     if "anthropic" in imports or "langchain_anthropic" in imports:
         found.append("anthropic")
@@ -325,11 +328,15 @@ def detect(source: str | os.PathLike[str] = ".") -> Project:
                     break
         parsed.append((path, tree, text.splitlines(), local))
 
+    main_calls: list[tuple[Path, str]] = []
+    top_level: set[tuple[Path, int]] = set()
     for path, tree, lines, local in parsed:
-        main_called = _main_calls(tree)
+        main_calls += [(path, name) for name in _main_calls(tree)]
         for qualified, node in _functions(tree):
             project.functions.setdefault(qualified, []).append((path, node))
             plain = qualified.split(".")[-1]
+            if plain == qualified:
+                top_level.add((path, node.lineno))
             if plain != qualified:
                 project.functions.setdefault(plain, []).append((path, node))
             project.calls.setdefault(plain, set()).update(_called(node))
@@ -344,11 +351,22 @@ def detect(source: str | os.PathLike[str] = ".") -> Project:
             elif "servicebus" in local and re.search(r"handle|process|on_message|receive", lowered):
                 project.roots.append(Root(path, node.lineno, qualified, "Service Bus handler", _has_trace(node)))
         project.builds += _builds(tree, lines, path, local)
-        # a function called from __main__ is a root only when it is defined in this project
-        for name in main_called:
-            for qualified, node in _functions(tree):
-                if qualified == name and not any(r.name == name and r.path == path for r in project.roots):
-                    project.roots.append(Root(path, node.lineno, name, "called from __main__", _has_trace(node)))
+
+    # A function called from __main__ is the root of a job — but only when the project has no
+    # more specific root: in a worker, main() runs the receive loop for the life of the process,
+    # and the message handler is the request. The function may live in another module
+    # (main.py calling agent/kyc.py), so it is looked up across the whole project.
+    if not project.roots:
+        seen: set[tuple[Path, int]] = set()
+        for path, name in main_calls:
+            # module-level functions only: `asyncio.run(...)` must not pick up a method called run
+            candidates = [c for c in project.functions.get(name, []) if (c[0], c[1].lineno) in top_level]
+            local_first = sorted(candidates, key=lambda item: item[0] != path)
+            for where, node in local_first[:1]:
+                if (where, node.lineno) in seen:
+                    continue
+                seen.add((where, node.lineno))
+                project.roots.append(Root(where, node.lineno, name, "called from __main__", _has_trace(node)))
 
     project.frameworks = [key for key in FRAMEWORK_LABELS if key in frameworks]
     project.llm_clients = clients

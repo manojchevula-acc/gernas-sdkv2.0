@@ -129,17 +129,23 @@ def test_async_functions_are_awaited_inside_the_span(tmp_path, spans):
     assert span.attributes["gernas.termination_reason"] == "completed"
 
 
-def test_the_same_span_as_the_old_decorator(tmp_path, spans):
+def test_values_in_code_and_in_the_file_give_the_same_span(tmp_path, spans):
     cat = catalogue(tmp_path)
 
     def body():
         return True
 
-    old = gernas.trace_agent("kyc_worker", agent_type="worker", name="KycWorker", framework="agent_framework")(body)
+    in_code = gernas.trace(
+        "kyc_worker",
+        kind="agent",
+        agent_type="worker",
+        name="KycWorker",
+        framework="agent_framework",
+    )(body)
     with settings.use_catalogue(cat):
-        new = gernas.trace("kyc_worker")(body)
-        old()
-        new()
+        from_file = gernas.trace("kyc_worker")(body)
+        in_code()
+        from_file()
 
     first, second = spans("agent.run")
     keys = ("gernas.agent_id", "gernas.agent_name", "gernas.agent_type", "gernas.framework", "gernas.operation")

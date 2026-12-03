@@ -13,7 +13,9 @@ What is proposed comes from the code, never from a guess about the whole file:
 
 Each edit is insert-only (one decorator line, below any route decorator) or wraps one
 single-line expression; nothing is reordered or reformatted, and a file whose result
-does not parse is never written. Afterwards ``gernas sync`` adds the new names to
+does not compile, or uses ``gernas.`` without importing it, is never written. A function
+that already carries a ``trace`` / ``trace_*`` decorator (the SDK's or a project wrapper's)
+is left alone. Afterwards ``gernas sync`` adds the new names to
 ``gernas.yaml`` so they do not run untraced.
 """
 
@@ -27,7 +29,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from gernas.cli.project import Project, detect, reachable
+from gernas.cli.project import Project, _has_trace, detect, reachable
+from gernas.cli.scan import binds_gernas, code_problem
 from gernas.settings import DEFAULT_CONFIG_FILE, SettingsError, load
 
 #: sections whose functions are worth their own span when called inside a request
@@ -64,22 +67,12 @@ class Wrap:
     why: str
 
 
-def _decorated(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for decorator in node.decorator_list:
-        target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        if isinstance(target, ast.Attribute) and target.attr == "trace":
-            return True
-        if isinstance(target, ast.Name) and target.id == "trace":
-            return True
-    return False
-
-
 def _targets(project: Project, wanted: list[tuple[str, str]]) -> list[Target]:
     targets: list[Target] = []
     seen: set[tuple[Path, int]] = set()
     for name, why in wanted:
         for path, node in project.functions.get(name, []):
-            if _decorated(node) or (path, node.lineno) in seen:
+            if _has_trace(node) or (path, node.lineno) in seen:
                 continue
             seen.add((path, node.lineno))
             text = path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -94,17 +87,33 @@ def wraps(project: Project) -> list[Wrap]:
 
     out: list[Wrap] = []
     for build in project.builds:
+        try:
+            line = build.path.read_text(encoding="utf-8", errors="ignore").splitlines()[build.line - 1]
+        except (OSError, IndexError):
+            continue
+        indent = line[: len(line) - len(line.lstrip())]
+        room = _LINE - len(line) + (build.end_col - build.col)  # what the expression may take up
         if build.framework == "agent_framework":
             if not build.text.endswith(")"):
                 continue
             inside = build.text[build.text.index("(") + 1 : -1].strip()
-            replacement = build.text[:-1] + (", " if inside else "") + adapter_line(project, "agent_framework") + ")"
+            middleware = adapter_line(project, "agent_framework")
+            replacement = build.text[:-1] + (", " if inside else "") + middleware + ")"
+            if len(replacement) > room:  # one argument per line instead of one long line
+                replacement = f"{build.text[:-1].rstrip()}{',' if inside else ''}\n{indent}    {middleware},\n{indent})"
             why = "Agent Framework middleware"
         else:
             replacement = adapter_line(project, build.framework, inner=build.text)
+            if len(replacement) > room:
+                call, _, args = replacement.partition("(")
+                replacement = f"{call}(\n{indent}    {args[:-1]},\n{indent})"
             why = "LangGraph adapter" if build.framework == "langgraph" else "LangChain adapter"
         out.append(Wrap(build.path, build.line, build.col, build.end_col, replacement, why))
     return out
+
+
+#: the line length the adapter edit tries to stay under
+_LINE = 110
 
 
 def find_targets(config: str, source: str) -> tuple[list[Target], list[str]]:
@@ -140,18 +149,27 @@ def inner_targets(source: str) -> list[Target]:
 
 
 def _with_import(text: str) -> str:
-    """Add ``import gernas`` after the module docstring when it is not already imported."""
-    if "import gernas" in text or "from gernas import" in text:
-        return text
+    """Add ``import gernas`` after the module docstring and any ``from __future__`` import.
+
+    Skipped only when the module already binds the name ``gernas`` — decided from the syntax
+    tree, so ``from x import gernas_telemetry`` or ``from gernas import trace`` do not count.
+    """
     tree = ast.parse(text)
+    if binds_gernas(tree):
+        return text
     lines = text.splitlines(keepends=True)
     index = 0
-    if tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant):
-        if isinstance(tree.body[0].value.value, str):
-            index = tree.body[0].end_lineno or 0  # type: ignore[attr-defined]
+    body = list(tree.body)
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        if isinstance(body[0].value.value, str):
+            index = body.pop(0).end_lineno or 0
+    for node in body:  # `from __future__` must stay the first statement after the docstring
+        if not (isinstance(node, ast.ImportFrom) and node.module == "__future__"):
+            break
+        index = node.end_lineno or index
     if lines and lines[0].startswith("#!"):  # keep a shebang first
         index = max(index, 1)
-    lines.insert(index, "import gernas\n\n")
+    lines.insert(index, "import gernas\n\n" if index == 0 else "\nimport gernas\n")
     return "".join(lines)
 
 
@@ -199,11 +217,14 @@ def _apply(targets: list[Target], all_wraps: list[Wrap], *, yes: bool) -> set[Pa
     applied: set[Path] = set()
     for path, (file_targets, file_wraps) in sorted(by_file.items(), key=lambda item: str(item[0])):
         before = path.read_text(encoding="utf-8")
-        after = _new_text(before, file_targets, file_wraps)
         try:
-            ast.parse(after)
+            after = _new_text(before, file_targets, file_wraps)
         except SyntaxError as exc:
             print(f"  skipped {_shown(path)}: the result would not parse ({exc})")
+            continue
+        problem = code_problem(after, str(path))
+        if problem:  # compiled, not just parsed: also a misplaced __future__ or a missing import
+            print(f"  skipped {_shown(path)}: the result would not import ({problem})")
             continue
         print(_diff(before, after, Path(_shown(path))))
         for wrap in file_wraps:

@@ -12,7 +12,7 @@ def _failed(result):
 
 
 def test_retrieval_reports_a_soft_failure(spans):
-    @gernas.trace_retrieval(results_from=lambda r: r["items"], failure_from=gernas.failed_when("ok"))
+    @gernas.trace(kind="retrieval", results_from=lambda r: r["items"], failure_from=gernas.failed_when("ok"))
     def search() -> dict:
         return {"ok": False, "items": []}
 
@@ -24,7 +24,7 @@ def test_retrieval_reports_a_soft_failure(spans):
 
 
 def test_use_case_reports_a_soft_failure(spans):
-    @gernas.trace_use_case("UC-SOFT", failure_from=gernas.failed_when("approved"))
+    @gernas.trace(kind="use_case", use_case_id="UC-SOFT", failure_from=gernas.failed_when("approved"))
     def process() -> dict:
         return {"approved": False}
 
@@ -35,7 +35,7 @@ def test_use_case_reports_a_soft_failure(spans):
 
 
 def test_a_successful_result_is_unchanged(spans):
-    @gernas.trace_retrieval(results_from=lambda r: r["items"], failure_from=gernas.failed_when("ok"))
+    @gernas.trace(kind="retrieval", results_from=lambda r: r["items"], failure_from=gernas.failed_when("ok"))
     def search() -> dict:
         return {"ok": True, "items": [{"id": "a"}]}
 

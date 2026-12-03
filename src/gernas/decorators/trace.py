@@ -78,7 +78,7 @@ _FACTORIES: dict[str, tuple[Callable[..., Any], str]] = {
     "agent": (_trace_agent, "agent_id"),
     "step": (_trace_step, "step_id"),
     "planning": (_trace_planning, ""),
-    "delegation": (_trace_delegation, ""),
+    "delegation": (_trace_delegation, "child_agent_id"),  # the template: "default: the entry name"
     "llm": (_trace_llm, ""),
     "embedding": (_trace_embedding, ""),
     "tool": (_trace_tool, "tool_id"),
@@ -484,13 +484,16 @@ def _decorate(fn: F, name: str | None, kind: str | None, explicit: Mapping[str, 
     return wrapper  # type: ignore[return-value]
 
 
-def trace(name: str | Callable[..., Any] | None = None, *, kind: str | None = None, **values: Any) -> Any:
-    """Trace a function using the config file's entry for its name.
+def trace(name: str | Callable[..., Any] | None = None, /, *, kind: str | None = None, **values: Any) -> Any:
+    """Trace a function using the config file's entry for its name — the only Gernas decorator.
 
     ``@gernas.trace`` uses the function name (``Class.method`` is tried first, then the
     plain name); ``@gernas.trace("kyc_worker")`` uses an explicit name. ``kind=``
     overrides the kind the file assigns. Every other keyword argument is an explicit
     value that wins over the file, e.g. ``@gernas.trace(kind="tool", tool_type="mcp")``.
+
+    The traced name is positional-only, so ``name=`` is free to be an ordinary value
+    (an agent's display name, also spelled ``agent_name=`` as in the file).
     """
     if callable(name) and not isinstance(name, str):
         return _decorate(name, None, kind, values)

@@ -27,7 +27,7 @@ and offers the next step, so you do not need this file to get started.
 pip install gernas-telemetry --index-url https://nexus.bankfab.com/repository/python-central/simple/
 ```
 
-Expected: `Successfully installed gernas-telemetry-0.5.0 …` plus the OpenTelemetry packages.
+Expected: `Successfully installed gernas-telemetry-0.6.0 …` plus the OpenTelemetry packages.
 
 Nexus needs a read token from the platform team. To point `pip` at it once, add:
 
@@ -51,7 +51,7 @@ Verify the install:
 
 ```powershell
 python -c "import gernas; print(gernas.__version__)"
-# 0.5.0
+# 0.6.0
 ```
 
 ---
@@ -68,7 +68,7 @@ Expected (the first lines reflect your project — the framework and model SDK a
 from the code):
 
 ```text
-  gernas 0.5.0 · lc-workability · LangGraph, FastAPI · model SDK azure_openai
+  gernas 0.6.0 · lc-workability · LangGraph, FastAPI · model SDK azure_openai
   gernas.yaml: not found — step 1 creates it
 
   New here? Choose g to read how GERNAS works, or press Enter to start with step 1.

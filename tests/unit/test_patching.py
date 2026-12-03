@@ -42,7 +42,8 @@ def test_the_wrapper_produces_a_model_span(spans):
     assert result.usage.prompt_tokens == 12  # the caller still gets the real response
     (span,) = spans("llm.call")
     assert span.attributes[Ctx.PROVIDER] == "openai"
-    assert span.attributes[Ctx.MODEL_ID] == "gpt-4o"
+    assert span.attributes[Ctx.MODEL_ID] == "gpt-4o-2024-08-06"  # the model that answered
+    assert span.attributes[Ctx.DEPLOYMENT_ID] == "gpt-4o"  # what the code asked for
     assert span.attributes[Ctx.TOKEN_INPUT] == 12
     assert span.attributes[Ctx.TOKEN_OUTPUT] == 5
     assert span.attributes[Ctx.EXECUTION_STATUS] == "ok"
@@ -73,7 +74,7 @@ def test_a_patched_call_counts_as_a_run_step_and_records_call_metrics(spans, met
     def original(self, *args, **kwargs):
         return openai_response()
 
-    @gernas.trace_agent("patched_worker", agent_type="worker")
+    @gernas.trace("patched_worker", kind="agent", agent_type="worker")
     def run():
         patching._wrap(original, SpanName.LLM, "openai")(object(), model="gpt-4o")
         patching._wrap(original, SpanName.LLM, "openai")(object(), model="gpt-4o")
@@ -83,7 +84,7 @@ def test_a_patched_call_counts_as_a_run_step_and_records_call_metrics(spans, met
     (agent,) = spans("agent.run")
     assert agent.attributes[Ctx.STEP_COUNT] == 2
     calls = metric_points()[Metric.LLM_CALLS]
-    assert sum(value for attrs, value in calls if attrs.get(Ctx.MODEL_ID) == "gpt-4o") == 2
+    assert sum(value for attrs, value in calls if attrs.get(Ctx.MODEL_ID) == "gpt-4o-2024-08-06") == 2
 
 
 def test_an_embedding_call_uses_the_embedding_operation(spans):
@@ -385,3 +386,71 @@ def test_a_broken_span_never_breaks_the_call():
             raise RuntimeError("span is gone")
 
     patching._finish(BrokenSpan(), SpanName.LLM, "openai", "gpt-4o", openai_response(), None)  # must not raise
+
+
+# ── the Responses API, parse(), and the model that answered ─────────────────
+
+
+def responses_api_result(status="completed", reason=None):
+    return SimpleNamespace(
+        object="response",
+        model="gpt-4o-2024-08-06",
+        status=status,
+        incomplete_details=SimpleNamespace(reason=reason) if reason else None,
+        usage=SimpleNamespace(
+            input_tokens=20, output_tokens=8, input_tokens_details=SimpleNamespace(cached_tokens=4)
+        ),
+    )
+
+
+def test_a_responses_api_call_records_tokens_cache_and_status(spans):
+    patching._wrap(lambda self, **kw: responses_api_result(), SpanName.LLM, "openai")(object(), model="gpt-4o")
+    (span,) = spans("llm.call")
+    a = span.attributes
+    assert (a[Ctx.TOKEN_INPUT], a[Ctx.TOKEN_OUTPUT], a[Ctx.TOKEN_CACHED]) == (20, 8, 4)
+    assert a[Ctx.STOP_REASON] == "completed" and a[Ctx.MODEL_ID] == "gpt-4o-2024-08-06"
+
+
+def test_an_incomplete_response_records_why_it_stopped(spans):
+    result = responses_api_result(status="incomplete", reason="max_output_tokens")
+    patching._wrap(lambda self, **kw: result, SpanName.LLM, "openai")(object(), model="gpt-4o")
+    assert spans("llm.call")[0].attributes[Ctx.STOP_REASON] == "max_output_tokens"
+
+
+def test_a_streamed_responses_api_call_takes_usage_from_the_completed_event(spans):
+    events = [
+        SimpleNamespace(type="response.output_text.delta", delta="Hi"),
+        SimpleNamespace(type="response.completed", response=responses_api_result()),
+    ]
+    stream = patching._wrap(lambda self, **kw: iter(events), SpanName.LLM, "openai")(
+        object(), model="gpt-4o", stream=True
+    )
+    assert [e.type for e in stream] == ["response.output_text.delta", "response.completed"]
+    a = spans("llm.call")[0].attributes
+    assert (a[Ctx.TOKEN_INPUT], a[Ctx.TOKEN_OUTPUT]) == (20, 8)
+    assert a[Ctx.MODEL_ID] == "gpt-4o-2024-08-06" and a[Ctx.STOP_REASON] == "completed"
+
+
+def test_the_openai_patch_covers_responses_and_parse():
+    openai = pytest.importorskip("openai")
+    from openai.resources.chat.completions import Completions
+
+    patching.patch_llm_clients(["openai"])
+    assert patching._already_patched(Completions.parse)
+    try:
+        from openai.resources.responses import AsyncResponses, Responses
+    except ImportError:
+        pytest.skip(f"openai {openai.__version__} has no Responses API")
+    for cls in (Responses, AsyncResponses):
+        assert patching._already_patched(cls.create) and patching._already_patched(cls.parse)
+
+
+def test_a_rate_card_entry_prices_its_dated_versions(rate_card):
+    from gernas.cost import estimate_cost
+
+    exact = estimate_cost("gpt-4o", "azure_openai", 1000, 1000, str(rate_card))
+    assert exact is not None
+    assert estimate_cost("gpt-4o-2024-08-06", "azure_openai", 1000, 1000, str(rate_card)) == exact
+    assert estimate_cost("gpt-4o-0513", "azure_openai", 1000, 1000, str(rate_card)) == exact
+    assert estimate_cost("gpt-4o-mini", "azure_openai", 1000, 1000, str(rate_card)) is None  # another model
+    assert estimate_cost("gpt-4", "azure_openai", 1000, 1000, str(rate_card)) is None

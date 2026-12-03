@@ -81,7 +81,11 @@ def _state() -> dict[str, Any]:
     if state["problems"]:
         return state
     try:
-        exporter = (load(path).export or {}).get("exporter")
+        from gernas.settings import environment
+
+        effective = environment(load(path))
+        exporter = effective.get("GERNAS_EXPORTER")
+        state["endpoint"] = effective.get("GERNAS_OTLP_ENDPOINT") or ""
     except Exception:  # noqa: BLE001 - a broken file is reported by validate() above
         exporter = None
     state["exporter"] = str(os.environ.get("GERNAS_EXPORTER") or exporter or "otlp").lower()
@@ -127,12 +131,12 @@ def _steps(state: dict[str, Any]) -> list[tuple[str, str, bool, str]]:
         fourth = (True, "passes")
 
     live = exporter == "otlp"
-    seventh = (
-        live,
-        "exporter otlp — telemetry goes to the Collector"
-        if live
-        else f"switch the exporter from {exporter or 'jsonl'} to the AKS Collector or APIM",
-    )
+    if live:
+        seventh = (True, "exporter otlp — telemetry goes to the Collector")
+    elif "7" in _session:
+        seventh = (True, "deployment env: printed — this laptop keeps the file exporter")
+    else:
+        seventh = (False, "the env: block your AKS deployment needs (this laptop keeps working)")
     return [
         ("1", "Create gernas.yaml", *first),
         ("2", "Instrument your code", *second),
@@ -191,6 +195,11 @@ def _header(state: dict[str, Any]) -> list[str]:
         lines.append(
             f"  {where}: valid · exporter {state['exporter']} · telemetry {'ON' if enabled else 'OFF (GERNAS_ENABLED=false)'}"
         )
+        endpoint = str(state.get("endpoint") or "")
+        in_cluster = bool(os.environ.get("KUBERNETES_SERVICE_HOST"))
+        if state["exporter"] == "otlp" and ".svc.cluster.local" in endpoint and not in_cluster:
+            lines.append("  note: the Collector address only resolves inside AKS — on this laptop, step 5 and")
+            lines.append("  the service fail here until GERNAS_EXPORTER is jsonl (7 -> 4 restores that default)")
     return lines
 
 
@@ -270,32 +279,35 @@ def _action_coverage() -> int:
 
 
 def _action_golive() -> int:
-    from gernas.cli.golive import COLLECTOR, apply
+    from gernas.cli.golive import COLLECTOR, apply, print_env
 
     path = _need_file()
     if path is None:
         return 1
-    print("\n  Where should telemetry go?\n")
-    print("   1  AKS — the node's Collector (gernas-otel-agent)")
-    print("   2  APIM edge (outside the cluster)")
-    print("   3  Back to this laptop — logs/telemetry.jsonl")
+    print("\n  Where should telemetry go once the service is deployed?\n")
+    print("   1  AKS Collector — print the deployment's env: block (recommended;")
+    print("      gernas.yaml keeps the laptop default, so this laptop keeps working)")
+    print("   2  AKS Collector — make it the default inside gernas.yaml")
+    print("   3  APIM edge (outside the cluster) — print the env: block")
+    print("   4  Back to this laptop — logs/telemetry.jsonl as the default")
     choice = _ask("  Choose [1]: ")
     if choice is None:
         return 0
     choice = choice or "1"
-    if choice == "1":
-        namespace = _ask("  Kubernetes namespace of the Collector [gernas-telemetry]: ") or "gernas-telemetry"
-        return apply(path, "otlp", COLLECTOR.format(namespace=namespace))
-    if choice == "2":
+    if choice in ("1", "2"):
+        answer = _ask("  Kubernetes namespace of the Collector [gernas-telemetry]: ")
+        endpoint = COLLECTOR.format(namespace=answer or "gernas-telemetry")
+        return print_env(endpoint) if choice == "1" else apply(path, "otlp", endpoint)
+    if choice == "3":
         endpoint = _ask("  APIM OTLP endpoint (https://<apim>/otlp): ") or ""
         if not endpoint:
             print("  no endpoint given — nothing changed")
-            return 0
-        return apply(path, "apim", endpoint)
-    if choice == "3":
+            return 1
+        return print_env(endpoint)
+    if choice == "4":
         return apply(path, "jsonl", None)
     print(f"  {choice!r} is not an option — nothing changed")
-    return 0
+    return 1
 
 
 def _action_guide() -> int:
@@ -380,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("  stopping after repeated errors\n")
                 return 0
             continue
-        if code == 0 and choice in ("5", "6"):
+        if code == 0 and choice in ("5", "6", "7"):
             _session.add(choice)
         try:
             after = _next(_steps(_state()))

@@ -473,7 +473,9 @@ groups:
         value: error
       - id: human_rejected
         value: human_rejected
-    brief: Why the run ended (task success / abandonment / timeout / policy block rates)
+      - id: interrupted
+        value: interrupted
+    brief: Why the run ended (task success / abandonment / timeout / policy block rates; interrupted = paused for a human
     requirement_level: required
     stability: development
     examples:
@@ -926,7 +928,7 @@ groups:
 - id: span.gernas.use_case
   type: span
   span_kind: server
-  brief: use_case.request (trace_use_case)
+  brief: use_case.request (@gernas.trace under use_cases:)
   attributes:
   - ref: gernas.use_case_id
     requirement_level: required
@@ -937,7 +939,7 @@ groups:
 - id: span.gernas.agent
   type: span
   span_kind: internal
-  brief: agent.run (trace_agent)
+  brief: agent.run (@gernas.trace under agents:)
   attributes:
   - ref: gernas.agent_id
     requirement_level: required
@@ -958,7 +960,7 @@ groups:
 - id: span.gernas.step
   type: span
   span_kind: internal
-  brief: agent.step (trace_step)
+  brief: agent.step (@gernas.trace under steps:)
   attributes:
   - ref: gernas.step_id
     requirement_level: required
@@ -969,7 +971,7 @@ groups:
 - id: span.gernas.planning
   type: span
   span_kind: internal
-  brief: agent.plan (trace_planning)
+  brief: agent.plan (@gernas.trace under planning:)
   attributes:
   - ref: gernas.plan_id
     requirement_level: required
@@ -978,7 +980,7 @@ groups:
 - id: span.gernas.delegation
   type: span
   span_kind: client
-  brief: agent.delegate (trace_delegation)
+  brief: agent.delegate (@gernas.trace under delegations:)
   attributes:
   - ref: gernas.parent_agent_id
     requirement_level: required
@@ -989,7 +991,7 @@ groups:
 - id: span.gernas.llm
   type: span
   span_kind: client
-  brief: llm.call (trace_llm)
+  brief: llm.call (@gernas.trace under llms:)
   attributes:
   - ref: gernas.provider
     requirement_level: required
@@ -998,7 +1000,7 @@ groups:
 - id: span.gernas.embedding
   type: span
   span_kind: client
-  brief: embedding.create (trace_embedding)
+  brief: embedding.create (@gernas.trace under embeddings:)
   attributes:
   - ref: gernas.provider
     requirement_level: required
@@ -1009,7 +1011,7 @@ groups:
 - id: span.gernas.tool
   type: span
   span_kind: client
-  brief: tool.call (trace_tool)
+  brief: tool.call (@gernas.trace under tools:)
   attributes:
   - ref: gernas.tool_id
     requirement_level: required
@@ -1020,7 +1022,7 @@ groups:
 - id: span.gernas.retrieval
   type: span
   span_kind: client
-  brief: retrieval.search (trace_retrieval)
+  brief: retrieval.search (@gernas.trace under retrievers:)
   attributes:
   - ref: gernas.result_count
     requirement_level: required
@@ -1029,14 +1031,14 @@ groups:
 - id: span.gernas.memory
   type: span
   span_kind: internal
-  brief: memory.access (trace_memory)
+  brief: memory.access (@gernas.trace under memory:)
   attributes:
   - ref: gernas.memory_operation
     requirement_level: required
 - id: span.gernas.guardrail
   type: span
   span_kind: internal
-  brief: guardrail.check (trace_guardrail)
+  brief: guardrail.check (@gernas.trace under guardrails:)
   attributes:
   - ref: gernas.policy_id
     requirement_level: required
@@ -1045,7 +1047,7 @@ groups:
 - id: span.gernas.content_safety
   type: span
   span_kind: internal
-  brief: content_safety.check (trace_content_safety)
+  brief: content_safety.check (@gernas.trace under content_safety:)
   attributes:
   - ref: gernas.safety_category
     requirement_level: required
@@ -1054,7 +1056,7 @@ groups:
 - id: span.gernas.document
   type: span
   span_kind: internal
-  brief: document.process (trace_document)
+  brief: document.process (@gernas.trace under documents:)
   attributes:
   - ref: gernas.document_type
     requirement_level: required
@@ -1072,7 +1074,7 @@ groups:
 - id: span.gernas.hitl
   type: span
   span_kind: internal
-  brief: hitl.approval (trace_hitl / start_hitl)
+  brief: 'hitl.approval (@gernas.trace under hitl: / start_hitl)'
   attributes:
   - ref: gernas.hitl_ticket_id
     requirement_level: required

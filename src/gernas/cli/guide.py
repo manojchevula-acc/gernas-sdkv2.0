@@ -80,7 +80,10 @@ def plan(project: Project) -> list[str]:
     for root in project.roots:
         if not root.decorated:
             todo.append(f"trace {root.name} ({root.why}, {project.rel(root.path)}:{root.line})")
-    if not project.roots and not project.is_traced:
+    decorated = [s for s in project.traced if s.decorator == "trace"]
+    if not project.roots and not decorated:
+        # an adapter traces the agent run, but the request root (volume, latency, transaction
+        # id) still needs @gernas.trace — no root found means it has to be added by hand
         todo.append("decorate the function where a request or job starts with @gernas.trace")
     return todo
 

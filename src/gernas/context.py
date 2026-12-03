@@ -200,9 +200,20 @@ def inject_context(
 
 
 def extract_context(headers: MutableMapping[str, str] | dict | None) -> Context:
-    """Rebuild an OTel Context from *headers* (case-insensitive)."""
+    """Rebuild an OTel Context from *headers* (case-insensitive).
+
+    Every inbound path uses this (HTTP requests, MCP calls, Service Bus messages, ``context_from``).
+    With ``GERNAS_INBOUND_BAGGAGE=drop`` the caller's baggage is ignored — its session, task,
+    tokenized user and tenant are not trusted — while ``traceparent`` still continues the trace.
+    """
     try:
-        return propagate.extract({str(k).lower(): v for k, v in (headers or {}).items()})
+        carrier = {str(k).lower(): v for k, v in (headers or {}).items()}
+        from gernas.tracer import get_config
+
+        cfg = get_config()
+        if cfg is not None and cfg.inbound_baggage == "drop":
+            carrier.pop("baggage", None)
+        return propagate.extract(carrier)
     except Exception:  # noqa: BLE001
         return context.get_current()
 

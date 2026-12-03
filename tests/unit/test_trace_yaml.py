@@ -513,6 +513,23 @@ def test_a_fastapi_app_gets_request_spans_with_no_code(tmp_path, spans):
     assert root.attributes[Ctx.SESSION_ID] == "TXN-HTTP"
 
 
+def test_a_plain_starlette_app_gets_request_spans_with_no_code(tmp_path, spans):
+    """FastAPI and Starlette each build their own middleware stack: both are patched."""
+    pytest.importorskip("starlette")
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    assert auto.install_asgi_hook()
+    app = Starlette(routes=[Route("/ping", lambda request: PlainTextResponse("pong"))])
+
+    with settings.use_catalogue(load(tmp_path, "tools:\n  x: {tool_type: api}\n")), TestClient(app) as client:
+        assert client.get("/ping").text == "pong"
+
+    assert len([s for s in spans() if s.name == "GET /ping"]) == 1
+
+
 def test_service_bus_messages_carry_the_trace(monkeypatch, tmp_path, spans):
     servicebus = pytest.importorskip("azure.servicebus")
     sent = []

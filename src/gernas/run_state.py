@@ -19,7 +19,16 @@ from typing import Any
 
 from gernas.attributes import Ctx, Metric
 
-TERMINATION_REASONS = ("completed", "max_steps", "timeout", "policy_block", "abandoned", "error", "human_rejected")
+TERMINATION_REASONS = (
+    "completed",
+    "max_steps",
+    "timeout",
+    "policy_block",
+    "abandoned",
+    "error",
+    "human_rejected",
+    "interrupted",  # paused waiting for a human (LangGraph interrupt()); resumes as a new run
+)
 
 _current: contextvars.ContextVar[RunState | None] = contextvars.ContextVar("gernas_run", default=None)
 

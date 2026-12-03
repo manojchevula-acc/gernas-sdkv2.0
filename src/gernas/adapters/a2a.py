@@ -5,7 +5,9 @@ The A2A transport does not carry W3C trace context by itself. Passing
 auth_interceptor=GernasA2AInterceptor())`` in the Agent Framework) writes
 ``traceparent``/``tracestate`` and GERNAS baggage into the outgoing request
 headers, so the remote node's spans join the caller's trace. The server side
-extracts them with :class:`gernas.adapters.asgi.GernasASGIMiddleware`.
+extracts them with :class:`gernas.adapters.asgi.GernasASGIMiddleware`. Gernas baggage is
+sent only to cluster-internal agents (the rule of ``auto.http_clients``); any other agent
+receives ``traceparent`` alone.
 """
 
 from __future__ import annotations
@@ -13,7 +15,21 @@ from __future__ import annotations
 from a2a.client.client import ClientCallContext
 from a2a.client.interceptors import AfterArgs, BeforeArgs, ClientCallInterceptor
 
+from gernas.auto import _baggage_allowed
 from gernas.context import inject_context
+
+
+def _card_host(card: object) -> str:
+    """Host of the remote agent: ``supported_interfaces[].url`` (a2a-sdk 1.x) or ``url`` (0.x)."""
+    from urllib.parse import urlsplit
+
+    urls = [getattr(i, "url", "") for i in (getattr(card, "supported_interfaces", None) or [])]
+    urls.append(getattr(card, "url", "") or "")
+    for url in urls:
+        host = urlsplit(str(url)).hostname
+        if host:
+            return host
+    return ""
 
 
 class GernasA2AInterceptor(ClientCallInterceptor):
@@ -27,6 +43,9 @@ class GernasA2AInterceptor(ClientCallInterceptor):
             await self._inner.before(args)
         try:
             headers = inject_context({})
+            host = _card_host(getattr(args, "agent_card", None))
+            if host and not _baggage_allowed(host):
+                headers.pop("baggage", None)  # same rule as HTTP: baggage stays inside the cluster
             if not headers:
                 return
             if args.context is None:

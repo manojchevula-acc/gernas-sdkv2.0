@@ -58,7 +58,9 @@ def extract_usage(result: Any) -> tuple[int | None, int | None, int | None]:
     cached = get_field(usage, *_CACHED)
     if cached is None:
         cached = get_field(
-            get_field(usage, "prompt_tokens_details", "input_token_details"), "cached_tokens", "cache_read"
+            get_field(usage, "prompt_tokens_details", "input_tokens_details", "input_token_details"),
+            "cached_tokens",
+            "cache_read"
         )
     return _int(get_field(usage, *_IN)), _int(get_field(usage, *_OUT)), _int(cached)
 

@@ -21,51 +21,51 @@ resource: [SDK_VERSION, BUSINESS_DOMAIN, USE_CASE_ID, APPLICATION_ID, ENVIRONMEN
 doctor_context: [BUSINESS_DOMAIN, USE_CASE_ID, APPLICATION_ID, AGENT_ID, AGENT_NAME, AGENT_VERSION, AGENT_TYPE, AGENT_RUN_ID, ENVIRONMENT, EXECUTION_STATUS, TERMINATION_REASON, SDK_VERSION]
 
 spans:
-  - {op: USE_CASE, name: use_case.request, api: trace_use_case, kind: SERVER, source: GERNAS-REQ-021,
+  - {op: USE_CASE, name: use_case.request, api: "@gernas.trace under use_cases:", kind: SERVER, source: GERNAS-REQ-021,
      required: [USE_CASE_ID, APPLICATION_ID, BUSINESS_DOMAIN],
      optional: [CHANNEL, REQUEST_TYPE, BUSINESS_OUTCOME]}
-  - {op: AGENT, name: agent.run, api: trace_agent, kind: INTERNAL, source: GERNAS-REQ-022,
+  - {op: AGENT, name: agent.run, api: "@gernas.trace under agents:", kind: INTERNAL, source: GERNAS-REQ-022,
      required: [AGENT_ID, AGENT_NAME, AGENT_VERSION, AGENT_TYPE, AGENT_RUN_ID, TERMINATION_REASON, STEP_COUNT, RETRY_COUNT],
      optional: [FRAMEWORK, LOOP_DETECTED, LOOP_REPEAT_COUNT, MAX_STEP_VIOLATION, PARENT_RUN_ID, DELEGATION_PATH]}
-  - {op: STEP, name: agent.step, api: trace_step, kind: INTERNAL, source: GERNAS-REQ-010,
+  - {op: STEP, name: agent.step, api: "@gernas.trace under steps:", kind: INTERNAL, source: GERNAS-REQ-010,
      required: [STEP_ID, STEP_TYPE, ATTEMPT_NUMBER],
      optional: [PLAN_ID, PLAN_STEP_COUNT]}
-  - {op: PLANNING, name: agent.plan, api: trace_planning, kind: INTERNAL, source: GERNAS-REQ-022,
+  - {op: PLANNING, name: agent.plan, api: "@gernas.trace under planning:", kind: INTERNAL, source: GERNAS-REQ-022,
      required: [PLAN_ID, ATTEMPT_NUMBER],
      optional: [PLAN_STEP_COUNT]}
-  - {op: DELEGATION, name: agent.delegate, api: trace_delegation, kind: CLIENT, source: GERNAS-REQ-023,
+  - {op: DELEGATION, name: agent.delegate, api: "@gernas.trace under delegations:", kind: CLIENT, source: GERNAS-REQ-023,
      required: [PARENT_AGENT_ID, CHILD_AGENT_ID, DELEGATION_PATH],
      optional: []}
-  - {op: LLM, name: llm.call, api: trace_llm, kind: CLIENT, source: GERNAS-REQ-025,
+  - {op: LLM, name: llm.call, api: "@gernas.trace under llms:", kind: CLIENT, source: GERNAS-REQ-025,
      required: [PROVIDER, MODEL_ID],
      optional: [DEPLOYMENT_ID, MODEL_VERSION, PROMPT_TEMPLATE_ID, PROMPT_VERSION, TOKEN_INPUT, TOKEN_OUTPUT, TOKEN_CACHED, ESTIMATED_COST, STOP_REASON, ERROR_CATEGORY, FALLBACK_USED, TTFT_MS, TOKENS_PER_SECOND],
      optional_notes: {MODEL_VERSION: "response reports a version different from the request", TOKEN_INPUT: "usage readable from the response", TOKEN_OUTPUT: "usage readable from the response", TOKEN_CACHED: "provider reports cache reads", ESTIMATED_COST: "a rate card is configured", STOP_REASON: "response reports one", ERROR_CATEGORY: "failure or cancellation", FALLBACK_USED: "caller invokes mark_fallback()", TTFT_MS: "streaming only", TOKENS_PER_SECOND: "streaming only, completed streams"}}
-  - {op: EMBEDDING, name: embedding.create, api: trace_embedding, kind: CLIENT, source: GERNAS-REQ-026,
+  - {op: EMBEDDING, name: embedding.create, api: "@gernas.trace under embeddings:", kind: CLIENT, source: GERNAS-REQ-026,
      required: [PROVIDER, MODEL_ID, BATCH_SIZE],
      optional: [DEPLOYMENT_ID, TOKEN_INPUT, TOKEN_CACHED, ESTIMATED_COST],
      optional_notes: {TOKEN_INPUT: "usage readable from the response", TOKEN_CACHED: "provider reports cache reads", ESTIMATED_COST: "a rate card is configured"}}
-  - {op: TOOL, name: tool.call, api: trace_tool, kind: CLIENT, source: GERNAS-REQ-024,
+  - {op: TOOL, name: tool.call, api: "@gernas.trace under tools:", kind: CLIENT, source: GERNAS-REQ-024,
      required: [TOOL_ID, TOOL_TYPE, AUTHORIZATION_DECISION],
      optional: [TOOL_VERSION, API_OPERATION, DEPENDENCY, REQUEST_SIZE_BYTES, RESPONSE_SIZE_BYTES]}
-  - {op: RETRIEVAL, name: retrieval.search, api: trace_retrieval, kind: CLIENT, source: GERNAS-REQ-028,
+  - {op: RETRIEVAL, name: retrieval.search, api: "@gernas.trace under retrievers:", kind: CLIENT, source: GERNAS-REQ-028,
      required: [RESULT_COUNT, EMPTY_RESULT],
      optional: [INDEX_ID, KNOWLEDGE_DOMAIN, SOURCE_ID, RETRIEVAL_STRATEGY, TOP_K, RANKING_SCORE, QUERY_REWRITTEN, AUTHORIZATION_DECISION, DOCUMENT_VERSION]}
-  - {op: MEMORY, name: memory.access, api: trace_memory, kind: INTERNAL, source: GERNAS-REQ-029,
+  - {op: MEMORY, name: memory.access, api: "@gernas.trace under memory:", kind: INTERNAL, source: GERNAS-REQ-029,
      required: [MEMORY_OPERATION],
      optional: [MEMORY_HIT, MEMORY_SIZE_BYTES, MEMORY_STALE]}
-  - {op: GUARDRAIL, name: guardrail.check, api: trace_guardrail, kind: INTERNAL, source: GERNAS-REQ-015,
+  - {op: GUARDRAIL, name: guardrail.check, api: "@gernas.trace under guardrails:", kind: INTERNAL, source: GERNAS-REQ-015,
      required: [POLICY_ID, POLICY_DECISION],
      optional: [POLICY_TRIGGERED, RISK_CLASSIFICATION, RISK_LEVEL]}
-  - {op: CONTENT_SAFETY, name: content_safety.check, api: trace_content_safety, kind: INTERNAL, source: GERNAS-REQ-027,
+  - {op: CONTENT_SAFETY, name: content_safety.check, api: "@gernas.trace under content_safety:", kind: INTERNAL, source: GERNAS-REQ-027,
      required: [SAFETY_CATEGORY, CONTENT_BLOCKED],
      optional: [POLICY_DECISION, RISK_LEVEL]}
-  - {op: DOCUMENT, name: document.process, api: trace_document, kind: INTERNAL, source: GERNAS-REQ-043,
+  - {op: DOCUMENT, name: document.process, api: "@gernas.trace under documents:", kind: INTERNAL, source: GERNAS-REQ-043,
      required: [DOCUMENT_TYPE, DOCUMENT_STATUS],
      optional: [CHUNK_COUNT, ERROR_CATEGORY]}
   - {op: EVALUATION, name: evaluation.score, api: record_evaluation, kind: INTERNAL, source: GERNAS-REQ-041,
      required: [EVALUATION_METRIC, EVALUATION_SCORE],
      optional: [EVALUATION_PASSED, EVALUATOR]}
-  - {op: HITL, name: hitl.approval, api: trace_hitl / start_hitl, kind: INTERNAL, source: GERNAS-REQ-031,
+  - {op: HITL, name: hitl.approval, api: "@gernas.trace under hitl: / start_hitl", kind: INTERNAL, source: GERNAS-REQ-031,
      required: [HITL_TICKET_ID, HITL_ACTION, HITL_OUTCOME],
      optional: [HITL_APPROVER_ROLE, ERROR_CATEGORY]}
   - {op: HTTP, name: "{method} {route}", api: GernasASGIMiddleware, kind: SERVER, source: TN-03,

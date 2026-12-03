@@ -1,5 +1,5 @@
---index-url https://nexus.bankfab.com/repository/python-central/simple
---trusted-host nexus.bankfab.com
+# --index-url https://nexus.bankfab.com/repository/python-central/simple
+# --trusted-host nexus.bankfab.com
 
 # Core runtime stack documented as tested for the Gernas SDK.
 opentelemetry-api==1.45.1

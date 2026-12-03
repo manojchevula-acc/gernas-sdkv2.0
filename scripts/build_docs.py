@@ -135,6 +135,7 @@ ENV_HELP: dict[str, tuple[str, str]] = {
     "GERNAS_USER_TOKEN_KEY": ("", "Secret. HMAC key used to tokenize user ids. Without it no user identity is recorded."),
     "GERNAS_SUPPRESSED_SCOPES": ("", "Instrumentation scopes whose duplicate spans are not exported."),
     "GERNAS_EXTERNAL_HOSTS": ("", "Hosts that never receive Gernas baggage."),
+    "GERNAS_INBOUND_BAGGAGE": ("", "`keep` (default) or `drop`: ignore the session / task / user / tenant a caller sends. Set `drop` on services untrusted clients can reach."),
     "GERNAS_JSONL_PATH": ("", "File for the jsonl exporter (default `logs/telemetry.jsonl`)."),
 }
 EXTRA_ENV: dict[str, tuple[str, str]] = {
@@ -184,6 +185,7 @@ ENV_EXAMPLE: dict[str, str] = {
     "GERNAS_USER_TOKEN_KEY": "(from Key Vault)",
     "GERNAS_SUPPRESSED_SCOPES": "opentelemetry.instrumentation.httpx",
     "GERNAS_EXTERNAL_HOSTS": "api.partner.com",
+    "GERNAS_INBOUND_BAGGAGE": "drop",
     "GERNAS_JSONL_PATH": "logs/telemetry.jsonl",
     "GERNAS_CONFIG_PATH": "/app/gernas.yaml",
     "GERNAS_ENABLED": "false",
@@ -1512,7 +1514,7 @@ def s_cli() -> str:
             "action. Option 1 asks four questions — framework, destination, identity, model SDKs — and writes "
             "a file that only contains what applies; an adapter profile writes no component sections "
             "unless you decorated a function yourself.",
-            "  gernas 0.5.0 · C:\\work\\lc-workability\n"
+            "  gernas 0.6.0 · C:\\work\\lc-workability\n"
             "  gernas.yaml: found (.\\gernas.yaml) · valid · exporter otlp · telemetry ON\n\n"
             "  What do you want to do?\n\n"
             "   1  Set up telemetry for this project      a few questions, then gernas.yaml\n"
@@ -1925,21 +1927,24 @@ def s_trouble() -> str:
 
 
 def s_older() -> str:
-    pairs = [
-        ["@gernas.trace_use_case(request_type=...)", "use_cases: {x: {request_type: ...}}"],
-        ['@gernas.trace_agent("x", agent_type="worker")', "agents: {x: {agent_type: worker}}"],
-        ['@gernas.trace_step("x", step_type="validation")', "steps: {x: {step_type: validation}}"],
-        ["@gernas.trace_planning(...)", "planning: {x: {}}"],
-        ['@gernas.trace_delegation("child")', "delegations: {x: {child_agent_id: child}}"],
-        ['@gernas.trace_llm(model_id=..., provider="azure_openai")', "nothing for SDK clients; llms: {x: {provider: azure_openai, model_id: ...}}"],
-        ["@gernas.trace_embedding(...)", "embeddings: {x: {provider: ..., model_id: ...}}"],
-        ['@gernas.trace_tool("x", tool_type="api")', "tools: {x: {tool_type: api}}"],
-        ["@gernas.trace_retrieval(index_id=..., results_from=lambda ...)", "retrievers: {x: {index_id: ..., score_field: ...}}"],
-        ['@gernas.trace_memory("read")', "memory: {x: {memory_operation: read}}"],
-        ['@gernas.trace_guardrail("P-1", decision_from=lambda ...)', "guardrails: {x: {policy_id: P-1, deny_when: {...}}}"],
-        ["@gernas.trace_content_safety(...)", "content_safety: {x: {safety_category: ..., blocked_when: {...}}}"],
-        ['@gernas.trace_document("invoice", outcome_from=...)', "documents: {x: {document_type: invoice, status_field: status}}"],
-        ['@gernas.trace_hitl("approve")', "hitl: {x: {}}"],
+    removed = [
+        ["@gernas.trace_use_case(request_type=...)", '@gernas.trace(kind="use_case", request_type=...)', "use_cases: {x: {request_type: ...}}"],
+        ['@gernas.trace_agent("x", agent_type="worker")', '@gernas.trace("x", kind="agent", agent_type="worker")', "agents: {x: {agent_type: worker}}"],
+        ['@gernas.trace_step("x", step_type="validation")', '@gernas.trace("x", kind="step", step_type="validation")', "steps: {x: {step_type: validation}}"],
+        ["@gernas.trace_planning(...)", '@gernas.trace(kind="planning", ...)', "planning: {x: {}}"],
+        ['@gernas.trace_delegation("child")', '@gernas.trace(kind="delegation", child_agent_id="child")', "delegations: {x: {child_agent_id: child}}"],
+        ['@gernas.trace_llm(model_id=..., provider="azure_openai")', '@gernas.trace(kind="llm", provider="azure_openai", model_id=...)', "nothing for SDK clients; llms: {x: {provider: azure_openai, model_id: ...}}"],
+        ["@gernas.trace_embedding(...)", '@gernas.trace(kind="embedding", provider=..., model_id=...)', "embeddings: {x: {provider: ..., model_id: ...}}"],
+        ['@gernas.trace_tool("x", tool_type="api")', '@gernas.trace("x", kind="tool", tool_type="api")', "tools: {x: {tool_type: api}}"],
+        ["@gernas.trace_retrieval(index_id=..., results_from=lambda ...)", '@gernas.trace(kind="retrieval", index_id=..., results_from=...)', "retrievers: {x: {index_id: ..., score_field: ...}}"],
+        ['@gernas.trace_memory("read")', '@gernas.trace(kind="memory", memory_operation="read")', "memory: {x: {memory_operation: read}}"],
+        ['@gernas.trace_guardrail("P-1", decision_from=lambda ...)', '@gernas.trace("P-1", kind="guardrail", decision_from=...)', "guardrails: {x: {policy_id: P-1, deny_when: {...}}}"],
+        ["@gernas.trace_content_safety(...)", '@gernas.trace(kind="content_safety", safety_category=...)', "content_safety: {x: {safety_category: ..., blocked_when: {...}}}"],
+        ['@gernas.trace_document("invoice", outcome_from=...)', '@gernas.trace(kind="document", document_type="invoice")', "documents: {x: {document_type: invoice, status_field: status}}"],
+        ['@gernas.trace_hitl("approve")', '@gernas.trace("approve", kind="hitl")', "hitl: {x: {}}"],
+        ["@gernas.trace_request_context(session_id=...)", '@gernas.trace(kind="context", session_id=...)', "context: {x: {session_id: {from_arg: ...}}}"],
+    ]
+    helpers = [
         ["with gernas.request_context(session_id=...)", "transaction_id / channel / user_id: {from_arg: ...} on an entry"],
         ["gernas.wrap_in_context(fn) / gernas_task(coro)", "auto.threads (asyncio tasks already inherit context)"],
         ["failure_from=gernas.failed_when(...) / failed_on_http_status()", "failed_when: {field: ..., equals / gte: ...}"],
@@ -1950,16 +1955,31 @@ def s_older() -> str:
     ]
     return (
         glance(
-            "The 15 older per-kind decorators (<code>@gernas.trace_agent</code>, <code>@gernas.trace_tool</code>, …) still work and give the same spans.",
-            "All 10 use-case projects in this repository now use <code>@gernas.trace</code> + <code>gernas.yaml</code>. Use that for new code.",
+            "<code>@gernas.trace</code> is the only decorator. The 15 per-kind decorators (<code>@gernas.trace_agent</code>, "
+            "<code>@gernas.trace_tool</code>, …) were <b>removed</b> in 0.6.0: code that still uses one fails at import.",
+            "<code>gernas config check .</code> finds every removed form and names its replacement. Put it in CI before upgrading.",
         )
-        + "<h3>Example: the Appian callback, old style and new style</h3>"
-        + code('@gernas.trace_tool("appian_callback_post", tool_type="api", failure_from=gernas.failed_on_http_status())\ndef post_appian_callback(client, url, payload, headers): ...')
+        + "<h3>Example: the Appian callback, before and after</h3>"
+        + code('@gernas.trace_tool("appian_callback_post", tool_type="api", failure_from=gernas.failed_on_http_status())   # removed\ndef post_appian_callback(client, url, payload, headers): ...')
         + code('@gernas.trace("appian_callback_post")\ndef post_appian_callback(client, url, payload, headers): ...')
         + code("tools:\n  appian_callback_post:\n    tool_type: api\n    failed_when: {field: status_code, gte: 500}", "yaml", validate=True)
-        + see("both give the same span:  tool.call  tool_id=appian_callback_post  tool_type=api  (5xx -> error)")
-        + "<h3>Every older form and its new form</h3>"
-        + table(["Older style (code)", "New style (gernas.yaml)"], [[c(a), c(b)] for a, b in pairs], "small")
+        + see("the same span as before:  tool.call  tool_id=appian_callback_post  tool_type=api  (5xx -> error)")
+        + see(
+            "ERROR   app/callbacks.py:41: @gernas.trace_tool was removed — use @gernas.trace and put "
+            "'appian_callback_post' under `tools:` in gernas.yaml",
+            "gernas config check, on code that was not moved",
+        )
+        + "<h3>Every removed decorator and its replacement</h3>"
+        + "<p>Prefer the <code>gernas.yaml</code> entry. The <code>kind=</code> form in code is for a function that "
+        + "has no entry (a test, a one-off script).</p>"
+        + table(
+            ["Removed (code)", "Replacement in code", "Replacement in gernas.yaml (preferred)"],
+            [[c(a), c(b), c(y)] for a, b, y in removed],
+            "small",
+        )
+        + "<h3>Helpers you no longer need</h3>"
+        + "<p>These still work, but a <code>gernas.yaml</code> key does the same without code.</p>"
+        + table(["Code", "gernas.yaml instead"], [[c(a), c(b)] for a, b in helpers], "small")
     )
 
 
@@ -1973,7 +1993,7 @@ def s_faq() -> str:
         ("Can the tokenized user id be reversed?", "No. See <a href=\"#privacy\">Privacy</a>.", "93bc243a… -> ?   (no way back)"),
         ("Are prompts or answers ever stored?", "No. Not by the SDK, and the Collector deletes those keys again if any other library sends them.", "llm.call  token_input=1830  token_output=212   (counts only)"),
         ("Do async functions, generators and streaming work?", "Yes &mdash; sync, async, generators, async generators and streaming LLM responses.", "@gernas.trace\nasync def submit_lc_check(request): ..."),
-        ("Can I still use the older decorators?", "Yes. See <a href=\"#older\">Older decorators</a>.", "@gernas.trace_tool(\"appian_callback_post\", tool_type=\"api\")   # still works"),
+        ("Can I still use the older decorators?", "No. <code>@gernas.trace</code> is the only decorator; the per-kind ones were removed in 0.6.0. See <a href=\"#older\">Removed decorators</a>.", "gernas config check .   # names every removed form and its replacement"),
         ("How do I switch telemetry off?", "Set one environment variable.", "GERNAS_ENABLED=false"),
         ("Where do the attribute names come from?", "From <code>registry/</code>. Regenerate with <code>python registry/generate.py</code>.", "registry/domains/*.yaml  ->  gernas.Ctx.SESSION_ID == \"gernas.session_id\""),
     ]
@@ -1998,7 +2018,7 @@ def s_decisions() -> str:
         [
             [c("decorators/trace.py"), "<code>@gernas.trace</code>: name &rarr; kind &rarr; values, request context, sticky context, auto-start."],
             [c("decorators/_core.py"), "One span engine for sync, async, generators and async generators; never lets telemetry break your function."],
-            [c("decorators/agent.py, tool.py, llm.py, …"), "What each kind records. Also usable directly as the older <code>@gernas.trace_*</code> decorators."],
+            [c("decorators/agent.py, tool.py, llm.py, …"), "What each kind records &mdash; internal machinery behind <code>@gernas.trace</code>, not a public API."],
             [c("settings.py"), "Loads and validates <code>gernas.yaml</code>; <code>configure()</code>; <code>auto_configure()</code>."],
             [c("declarative.py"), "<code>from_arg</code> / <code>from_result</code> paths and rules (no code from the file is ever run)."],
             [c("context.py"), "Request context, the user token, <code>traceparent</code> and baggage in and out of the process."],
@@ -2090,7 +2110,7 @@ SECTIONS: list[tuple[str, str, object, str]] = [
     ("pipeline", "17. The pipeline: Collector, APIM, ADX, Opik", s_pipeline, "C"),
     ("frameworks", "18. Frameworks", s_frameworks, "C"),
     ("trouble", "19. Troubleshooting", s_trouble, "C"),
-    ("older", "20. Older decorators (still supported)", s_older, "C"),
+    ("older", "20. Removed decorators: moving to @gernas.trace", s_older, "C"),
     ("faq", "21. FAQ", s_faq, "C"),
     ("decisions", "22. Design decisions", s_decisions, "C"),
     ("yaml-keys", "A1. All keys per section", a_keys, "R"),

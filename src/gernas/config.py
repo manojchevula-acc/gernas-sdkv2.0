@@ -22,6 +22,8 @@ from gernas.attributes import Ctx
 
 EXPORTERS = ("otlp", "console", "jsonl", "off")
 TRANSPORTS = ("grpc", "http")
+#: what to do with baggage a caller sends in (``keep``: inside the cluster; ``drop``: edge-facing services)
+INBOUND_BAGGAGE = ("keep", "drop")
 
 _REQUIRED = {
     "service_name": "GERNAS_SERVICE_NAME",
@@ -100,6 +102,9 @@ class GernasConfig:
     suppressed_scopes: tuple[str, ...] = ()
     # External HTTP hosts receive trace context without Gernas baggage.
     external_hosts: tuple[str, ...] = ()
+    # Inbound baggage (session / task / tokenized user / tenant from the caller): "drop" on a service
+    # that untrusted clients can reach, so a caller cannot set those values; traceparent still applies.
+    inbound_baggage: str = "keep"
     jsonl_path: str = "logs/telemetry.jsonl"
     opik_enabled: bool = False
     opik_api_key: str = ""
@@ -118,6 +123,8 @@ class GernasConfig:
             )
         if self.exporter not in EXPORTERS:
             raise GernasConfigError(f"GERNAS_EXPORTER={self.exporter!r} must be one of {EXPORTERS}")
+        if self.inbound_baggage not in INBOUND_BAGGAGE:
+            raise GernasConfigError(f"GERNAS_INBOUND_BAGGAGE={self.inbound_baggage!r} must be one of {INBOUND_BAGGAGE}")
         if self.otlp_transport not in TRANSPORTS:
             raise GernasConfigError(f"GERNAS_OTLP_TRANSPORT={self.otlp_transport!r} must be one of {TRANSPORTS}")
         if self.exporter == "otlp" and not self.otlp_endpoint:
@@ -192,6 +199,7 @@ class GernasConfig:
                 for p in (env.get("GERNAS_EXTERNAL_HOSTS") or "").split(",")
                 if p.strip()
             ),
+            inbound_baggage=(env.get("GERNAS_INBOUND_BAGGAGE") or "keep").strip().lower(),
             opik_enabled=(env.get("OPIK_ENABLED") or "false").strip().lower() == "true",
             opik_api_key=(env.get("OPIK_API_KEY") or "").strip(),
             opik_site_url=(env.get("OPIK_SITE_URL") or "").strip().rstrip("/"),

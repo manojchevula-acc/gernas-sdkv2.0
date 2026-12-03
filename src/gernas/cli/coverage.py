@@ -141,6 +141,7 @@ def analyse(config: str, source: str = ".") -> Report:
     uses_tools = code is None or bool(getattr(code, "tool", False))
     uses_retrieval = code is None or bool(getattr(code, "retrieval", False))
     uses_guardrails = code is None or bool(getattr(code, "guardrail", False))
+    uses_models = code is None or bool(getattr(code, "llm_clients", None)) or uses_agents
     with_transaction = [c for c in use_cases if c.values.get("transaction_id")]
     with_outcome = [c for c in use_cases if c.values.get("failed_when") or c.values.get("success_when")]
 
@@ -306,6 +307,16 @@ def analyse(config: str, source: str = ".") -> Report:
     if llms or clients:
         detail = f"{len(llms)} llm entry(ies)" if llms else f"auto.llm_clients: {', '.join(clients)}"
         areas.append(Area("llm", "Model calls", "Tokens, latency and time to first token.", OK, detail))
+    elif not uses_models:
+        areas.append(
+            Area(
+                "llm",
+                "Model calls",
+                "Tokens, latency and time to first token.",
+                NA,
+                "no model SDK or agent framework in the code",
+            )
+        )
     else:
         areas.append(
             Area(
@@ -535,6 +546,8 @@ def render_terminal(report: Report) -> str:
     lines = [f"dashboard coverage  {report.config}"]
     for area in report.areas:
         lines.append(f"  [{area.status:<7}] {area.title:<38} {area.detail}")
+        if area.status in (MISSING, PARTIAL) and area.fix:
+            lines.append(f"  {'':9} {'':38} add: {area.fix}")
     lines.append(
         f"\n  {len(report.covered)} of {len(report.applicable)} areas covered — "
         f"{len(report.missing)} missing, {len(report.partial)} partial"

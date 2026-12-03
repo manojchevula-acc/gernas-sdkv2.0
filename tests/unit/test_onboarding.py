@@ -194,7 +194,9 @@ def test_instrument_wraps_the_graph_and_traces_the_route(tmp_path):
     assert instrument.main([str(tmp_path), "--yes"]) == 0
     graph = (tmp_path / "graph.py").read_text(encoding="utf-8")
     api = (tmp_path / "api.py").read_text(encoding="utf-8")
-    assert "return gernas.track_langgraph(g.compile(), agent_id=" in graph and "import gernas" in graph
+    flat = " ".join(graph.split())  # the edit may be split over lines when it is long
+    assert "return gernas.track_langgraph( g.compile(), agent_id=" in flat or "track_langgraph(g.compile()" in flat
+    assert "import gernas" in graph
     lines = api.splitlines()
     assert lines.index('@app.post("/check")') < lines.index("@gernas.trace")
     for text in (graph, api):
@@ -230,8 +232,9 @@ def test_instrument_gives_an_agent_framework_agent_its_middleware(tmp_path):
     _init(tmp_path, "maf")
     assert instrument.main([str(tmp_path), "--yes", "--no-sync"]) == 0
     text = (tmp_path / "agent.py").read_text(encoding="utf-8")
-    assert 'ChatAgent(client, name="kyc", middleware=gernas.track_agent_framework(' in text
-    ast.parse(text)
+    call = ast.parse(text).body[-1].body[0].value  # the `return ChatAgent(...)` call
+    assert [kw.arg for kw in call.keywords] == ["name", "middleware"]
+    assert "gernas.track_agent_framework(" in ast.unparse(call.keywords[-1].value)
 
 
 def test_no_entry_point_is_explained_not_reported_as_done(tmp_path, capsys):
@@ -345,3 +348,178 @@ def test_the_guide_topics_print(capsys):
     for topic, expected in (("kinds", "use_case.request"), ("yaml", "from_arg"), ("aks", "GERNAS_CONFIG_PATH")):
         assert guide.main([topic]) == 0
         assert expected in capsys.readouterr().out
+
+
+# ── second audit: the cases a first run on real projects got wrong ────────────
+
+MAF_AGENT = '''\
+from agent_framework import ChatAgent
+from agent_framework.azure import AzureOpenAIChatClient
+
+
+def build_agent():
+    client = AzureOpenAIChatClient()
+    return ChatAgent(client, name="kyc", instructions="Check the customer before onboarding", tools=[])
+
+
+async def run_kyc(request):
+    return await build_agent().run(request)
+'''
+
+MAF_MAIN = '''\
+import asyncio
+from agent.kyc import run_kyc
+
+if __name__ == "__main__":
+    asyncio.run(run_kyc("check C1"))
+'''
+
+WORKER = '''\
+from azure.servicebus import ServiceBusClient
+
+
+def handle_message(message):
+    return {"status": "ok"}
+
+
+def main():
+    with ServiceBusClient.from_connection_string("x") as sb:
+        for msg in sb.get_queue_receiver("q"):
+            handle_message(msg)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _maf(tmp_path):
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "agent" / "kyc.py").write_text(MAF_AGENT, encoding="utf-8")
+    (tmp_path / "main.py").write_text(MAF_MAIN, encoding="utf-8")
+    return tmp_path
+
+
+def test_a_root_called_from_main_in_another_module_is_found(tmp_path):
+    project = detect(_maf(tmp_path))
+    assert [(r.name, r.why, r.path.name) for r in project.roots] == [("run_kyc", "called from __main__", "kyc.py")]
+    assert project.llm_clients == ["azure_openai"]  # MAF's own client counts as the model SDK
+
+
+def test_an_adapter_alone_does_not_tick_the_request_root(tmp_path):
+    (tmp_path / "lib.py").write_text(GRAPH, encoding="utf-8")
+    project = detect(tmp_path)
+    assert any("decorate the function where a request or job starts" in line for line in guide.plan(project))
+
+
+def test_a_worker_main_loop_is_not_a_second_request_root(tmp_path):
+    (tmp_path / "worker.py").write_text(WORKER, encoding="utf-8")
+    assert [(r.name, r.why) for r in detect(tmp_path).roots] == [("handle_message", "Service Bus handler")]
+
+
+def test_a_long_adapter_edit_is_split_over_lines(tmp_path):
+    _maf(tmp_path)
+    _init(tmp_path, "maf")
+    assert instrument.main([str(tmp_path), "--yes", "--no-sync"]) == 0
+    text = (tmp_path / "agent" / "kyc.py").read_text(encoding="utf-8")
+    edited = next(line for line in text.splitlines() if "ChatAgent(" in line)
+    assert "middleware" not in edited  # the original call line is kept as it was written
+    assert "\n        middleware=gernas.track_agent_framework(" in text  # the middleware gets its own line
+    ast.parse(text)
+
+
+def test_sync_keeps_code_order_uses_the_real_argument_and_drops_stale_notes(tmp_path):
+    (tmp_path / "api.py").write_text(
+        API + '\n\n@app.get("/status")\ndef status(request):\n    return {}\n', encoding="utf-8"
+    )
+    path = _init(tmp_path, "fastapi")
+    assert instrument.main([str(tmp_path), "--yes"]) == 0
+    text = open(path, encoding="utf-8").read()
+    assert text.index("  handle_check: {}") < text.index("  status: {}")
+    assert "{from_arg: payload.transactionId}" in text and "{from_arg: request.transactionId}" in text
+    assert "No @gernas.trace functions were found" not in text
+
+
+def test_go_live_prints_the_deployment_env_and_leaves_the_file_alone(tmp_path, capsys):
+    path = _init(_plain(tmp_path))
+    before = open(path, encoding="utf-8").read()
+    assert golive.main(["--config", path, "--to", "otlp", "--namespace", "team-ns", "--print-env"]) == 0
+    out = capsys.readouterr().out
+    assert "- name: GERNAS_EXPORTER" in out and "value: otlp" in out
+    assert "http://gernas-otel-agent.team-ns.svc.cluster.local:4318" in out
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_the_menu_go_live_default_prints_env_and_ticks_the_step(tmp_path, monkeypatch, capsys):
+    from gernas.cli import menu
+
+    monkeypatch.chdir(_plain(tmp_path))
+    _init(tmp_path)
+    before = (tmp_path / "gernas.yaml").read_text(encoding="utf-8")
+    answers = iter(["7", "", "team-ns", "0"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert menu.main([]) == 0
+    out = capsys.readouterr().out
+    assert "- name: GERNAS_OTLP_ENDPOINT" in out
+    assert "[x] Go live" in out.split("== 7")[-1]
+    assert (tmp_path / "gernas.yaml").read_text(encoding="utf-8") == before
+
+
+def test_doctor_does_not_try_to_export_to_an_unreachable_collector(tmp_path, capsys):
+    import socket
+
+    from gernas.cli import doctor
+
+    with socket.socket() as probe:  # a port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    path = _init(_plain(tmp_path))
+    assert golive.main(["--config", path, "--to", "otlp", "--endpoint", f"http://127.0.0.1:{port}", "--yes"]) == 0
+    capsys.readouterr()
+    assert doctor.main(["--config", path]) == 1
+    out = capsys.readouterr().out
+    assert "not attempted" in out and "did not answer" in out
+    assert "GERNAS_EXPORTER" in out  # it says how to test the rest on this machine
+
+
+def test_coverage_prints_the_fix_under_each_gap(tmp_path, capsys):
+    from gernas.cli import coverage
+
+    path = _init(_plain(tmp_path))
+    assert coverage.main(["--config", path]) == 0
+    out = capsys.readouterr().out
+    assert "add: set the registered values" in out
+
+
+def test_a_service_with_no_model_calls_has_no_model_gap(tmp_path):
+    from gernas.cli import coverage
+
+    (tmp_path / "api.py").write_text(API, encoding="utf-8")
+    path = _init(tmp_path, "fastapi")
+    statuses = {a.key: a.status for a in coverage.analyse(path, str(tmp_path)).areas}
+    assert statuses["llm"] == coverage.NA
+
+
+def test_explain_says_what_a_bare_entry_records_and_what_to_add(tmp_path, capsys):
+    path = _init(_plain(tmp_path))
+    assert instrument.main([str(tmp_path), "--yes", "--roots-only"]) == 0
+    capsys.readouterr()
+    assert config_cli.main(["explain", "run_batch", "--config", path]) == 0
+    out = capsys.readouterr().out
+    assert "every call records: duration, status" in out
+    assert "transaction_id" in out and "failed_when" in out
+
+
+def test_a_laptop_exporter_does_not_warn_about_the_bank_ca(monkeypatch):
+    from gernas import exporters
+    from gernas.config import GernasConfig
+
+    calls: list[int] = []
+    monkeypatch.setattr(exporters, "_enable_windows_truststore", lambda: calls.append(1))
+    cfg = GernasConfig(
+        service_name="s", use_case_id="u", application_id="a", business_domain="b", environment="dev",
+        exporter="jsonl", jsonl_path=str(__import__("tempfile").mkdtemp()) + "/t.jsonl",
+    )
+    exporters.build_span_exporter(cfg)
+    exporters.build_metric_exporter(cfg)
+    assert calls == []

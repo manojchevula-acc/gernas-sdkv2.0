@@ -6,11 +6,11 @@ import gernas
 
 
 def test_children_carry_the_per_request_use_case_id(spans):
-    @gernas.trace_tool("inner_tool")
+    @gernas.trace("inner_tool", kind="tool")
     def inner() -> int:
         return 1
 
-    @gernas.trace_use_case("UC-PER-REQUEST")
+    @gernas.trace(kind="use_case", use_case_id="UC-PER-REQUEST")
     def request() -> int:
         return inner()
 
@@ -23,11 +23,11 @@ def test_children_carry_the_per_request_use_case_id(spans):
 
 
 def test_the_override_ends_with_the_use_case_span(spans):
-    @gernas.trace_tool("inside_tool")
+    @gernas.trace("inside_tool", kind="tool")
     def inside() -> int:
         return 1
 
-    @gernas.trace_use_case("UC-SCOPED")
+    @gernas.trace(kind="use_case", use_case_id="UC-SCOPED")
     def request() -> int:
         return inside()
 

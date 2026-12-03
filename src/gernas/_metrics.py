@@ -16,7 +16,20 @@ _histograms: dict[str, Any] = {}
 
 
 def _meter() -> metrics.Meter:
-    return metrics.get_meter("gernas", __version__)
+    """Gernas's own meter provider once started — not the global one, which another tool
+    (Azure Monitor, a framework) may own; before start-up, the global (proxy) provider."""
+    from gernas.tracer import get_handle
+
+    handle = get_handle()
+    provider = handle.meter_provider if handle is not None and handle.meter_provider is not None else None
+    return (provider or metrics.get_meter_provider()).get_meter("gernas", __version__)
+
+
+def reset() -> None:
+    """Forget cached instruments (``init_gernas``): the next write creates them on the new provider."""
+    with _lock:
+        _counters.clear()
+        _histograms.clear()
 
 
 def _counter(name: str) -> Any:

@@ -16,9 +16,12 @@ package is involved (engineering principle 1). The rules it follows:
   decorator and the patch never produce two spans for one call;
 * prompts, completions, tool arguments and results are never read.
 
-Supported today: Azure OpenAI and OpenAI (chat/completions and embeddings, sync
-and async), Anthropic (messages, sync and async) and Bedrock ``Converse`` and
-``InvokeModel``. Streaming responses are wrapped in a proxy that keeps the span
+Supported today: Azure OpenAI and OpenAI (chat completions, the Responses API, their
+``parse()`` structured-output forms and embeddings, sync and async), Anthropic (messages,
+sync and async) and Bedrock ``Converse`` and ``InvokeModel``. Not covered: the
+``.stream()`` context-manager helpers (``create(stream=True)`` is). ``model_id`` is the model
+the provider says served the call (``gpt-4o-2024-08-06``); the model or Azure deployment the
+code asked for is kept in ``deployment_id``. Streaming responses are wrapped in a proxy that keeps the span
 open until the stream is exhausted, closed or leaves its ``with`` block, and
 records time to first token and tokens per second.
 
@@ -108,14 +111,36 @@ def _start(operation: str, provider: str, model: Any) -> Any:
     span = get_tracer().start_span(operation, kind=SpanKind.CLIENT)
     stamp_context(span, operation)
     safe_set(span, Ctx.PROVIDER, provider)
+    # until the response names the model that served it, the requested one is all there is
     safe_set(span, Ctx.MODEL_ID, None if model is None else str(model))
-    if provider == "azure_openai" and model is not None:
-        # Azure OpenAI's ``model`` argument is the deployment name
+    if model is not None and provider in ("azure_openai", "openai"):
+        # Azure OpenAI's ``model`` argument is the deployment name; OpenAI's may be an alias
+        # (``gpt-4o``) of the dated model that answers. Either way: what the code asked for.
         safe_set(span, Ctx.DEPLOYMENT_ID, str(model))
     run = current_run()
     if run is not None:  # a model call is a step of the run, as with an llms: entry
         run.record_step()
     return span
+
+
+def _served_model(result: Any) -> str | None:
+    """The model the provider reports for a response or stream event (``.model`` / ``.response.model``)."""
+    for source in (result, _get_field(result, "response")):
+        model = _get_field(source, "model")
+        if isinstance(model, str) and model:
+            return model
+    return None
+
+
+def _responses_stop_reason(result: Any) -> str | None:
+    """Responses API: ``status`` (``completed``), or why an ``incomplete`` response stopped."""
+    if _get_field(result, "object") != "response":
+        return None
+    status = _get_field(result, "status")
+    if status == "incomplete":
+        reason = _get_field(_get_field(result, "incomplete_details"), "reason")
+        return str(reason) if reason else "incomplete"
+    return None if status is None else str(status)
 
 
 def _finish(
@@ -126,13 +151,20 @@ def _finish(
     result: Any,
     exc: BaseException | None,
     usage: tuple[int | None, int | None, int | None] | None = None,
+    served: str | None = None,
 ) -> None:
+    if exc is None:
+        served = served or _served_model(result)
+    if served:
+        model = served  # the model that answered; what the code asked for is in deployment_id
     try:
         if exc is None:
             usage = extract_usage(result) if usage is None else usage
+            if served:
+                safe_set(span, Ctx.MODEL_ID, served)
             record_usage(span, provider, None if model is None else str(model), operation, *usage)
             if operation == SpanName.LLM:
-                safe_set(span, Ctx.STOP_REASON, extract_stop_reason(result))
+                safe_set(span, Ctx.STOP_REASON, extract_stop_reason(result) or _responses_stop_reason(result))
             stamp_outcome(span, None)
             span.set_status(Status(StatusCode.OK))
         else:
@@ -241,7 +273,11 @@ def _stream_usage(item: Any) -> tuple[int | None, int | None, int | None]:
     usage = extract_usage(item)
     if any(part is not None for part in usage):
         return usage
-    nested = _get_field(_get_field(item, "message"), "usage") or _get_field(item, "usage")
+    nested = (
+        _get_field(_get_field(item, "message"), "usage")  # Anthropic message_start
+        or _get_field(_get_field(item, "response"), "usage")  # Responses API response.completed
+        or _get_field(item, "usage")
+    )
     if nested is None:
         return usage
     return (
@@ -258,13 +294,14 @@ def _as_int(value: Any) -> int | None:
 class _StreamState:
     """What a stream accumulates: first-chunk latency, the last usage seen, the stop reason."""
 
-    __slots__ = ("closed", "first_ms", "usage", "stop")
+    __slots__ = ("closed", "first_ms", "usage", "stop", "served")
 
     def __init__(self) -> None:
         self.closed = False
         self.first_ms: float | None = None
         self.usage: tuple[int | None, int | None, int | None] = (None, None, None)
         self.stop: str | None = None
+        self.served: str | None = None
 
     def observe(self, span: Any, item: Any, started: float) -> None:
         if self.first_ms is None:
@@ -273,9 +310,10 @@ class _StreamState:
         usage = _stream_usage(item)
         if any(part is not None for part in usage):
             self.usage = usage
-        reason = extract_stop_reason(item)
+        reason = extract_stop_reason(item) or _responses_stop_reason(_get_field(item, "response"))
         if reason:
             self.stop = reason
+        self.served = _served_model(item) or self.served
 
     def finish(
         self, span: Any, operation: str, provider: str, model: Any, started: float, exc: BaseException | None
@@ -289,7 +327,7 @@ class _StreamState:
             if output and self.first_ms is not None:
                 seconds = max((time.perf_counter() - started) - self.first_ms / 1000.0, 1e-3)
                 safe_set(span, Ctx.TOKENS_PER_SECOND, round(output / seconds, 3))
-        _finish(span, operation, provider, model, None, exc, usage=self.usage)
+        _finish(span, operation, provider, model, None, exc, usage=self.usage, served=self.served)
 
 
 class _SyncStreamProxy:
@@ -422,17 +460,26 @@ def _patch_openai() -> bool:
     from openai.resources.chat.completions import AsyncCompletions, Completions
     from openai.resources.embeddings import AsyncEmbeddings, Embeddings
 
-    # Azure OpenAI is the same SDK; the provider is decided per call from the client class.
-    for cls, operation, is_async in (
+    targets: list[tuple[Any, str, bool]] = [
         (Completions, SpanName.LLM, False),
         (AsyncCompletions, SpanName.LLM, True),
         (Embeddings, SpanName.EMBEDDING, False),
         (AsyncEmbeddings, SpanName.EMBEDDING, True),
-    ):
-        original = cls.create
-        if _already_patched(original):
-            continue
-        cls.create = (_wrap_async if is_async else _wrap)(original, operation, "openai")
+    ]
+    try:  # the Responses API exists from openai 1.66; an older pinned version simply lacks it
+        from openai.resources.responses import AsyncResponses, Responses
+
+        targets += [(Responses, SpanName.LLM, False), (AsyncResponses, SpanName.LLM, True)]
+    except ImportError:
+        pass
+    # Azure OpenAI is the same SDK; the provider is decided per call from the client class.
+    # ``parse()`` (structured outputs) posts by itself rather than through ``create()``.
+    for cls, operation, is_async in targets:
+        for method in ("create", "parse"):
+            original = vars(cls).get(method)
+            if original is None or _already_patched(original):
+                continue
+            setattr(cls, method, (_wrap_async if is_async else _wrap)(original, operation, "openai"))
     _patched.update({"openai", "azure_openai"})
     return True
 

@@ -135,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                 record("collector", True, f"{host}:{port} reachable in {(time.perf_counter() - t0) * 1000:.1f} ms")
         except OSError as exc:
             record("collector", False, f"{host}:{port} unreachable: {exc}")
+            # exporting now would only retry for ~15 s and fail the same way
+            record("export", False, "not attempted — the endpoint cannot be reached from here")
+            return _finish(results, args.json, _unreachable(host))
     else:
         record("collector", True, f"skipped (GERNAS_EXPORTER={cfg.exporter})")
 
@@ -184,7 +187,30 @@ def main(argv: list[str] | None = None) -> int:
 
     if handle is not None:
         handle.shutdown()
-    return _finish(results, args.json, _landed(cfg, run_id.get("id", "")))
+    passed = all(r["ok"] for r in results)
+    return _finish(results, args.json, _landed(cfg, run_id.get("id", "")) if passed else None)
+
+
+def _with_jsonl() -> str:
+    """``gernas doctor`` with the file exporter, in the shell this machine uses."""
+    if sys.platform == "win32":
+        return '$env:GERNAS_EXPORTER = "jsonl"; gernas doctor'
+    return "GERNAS_EXPORTER=jsonl gernas doctor"
+
+
+def _unreachable(host: str) -> list[str]:
+    """What to do when the Collector cannot be reached — the usual laptop surprise."""
+    if host.endswith(".svc.cluster.local") or host.endswith(".svc"):
+        return [
+            f"{host} is an in-cluster address: it only resolves inside AKS.",
+            f"On this laptop, test with the file exporter:  {_with_jsonl()}",
+            "(or menu 7 -> 4 puts the laptop default back), and run `gernas doctor` inside a pod",
+            "to test the Collector.",
+        ]
+    return [
+        f"{host} did not answer: check the address, the VPN / proxy, and that the Collector is running.",
+        f"To test the rest of the set-up meanwhile:  {_with_jsonl()}",
+    ]
 
 
 def _landed(cfg: Any, run_id: str) -> list[str]:
@@ -213,9 +239,9 @@ def _finish(results: list[dict[str, Any]], as_json: bool, landed: list[str] | No
         for r in results:
             print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['check']:<14} {r['detail']}")
         print("RESULT: " + ("PASS" if ok else "FAIL"))
+        for line in landed or []:
+            print(f"  {line}")
         if ok:
-            for line in landed or []:
-                print(f"  {line}")
             print("  This proves the export path. Your own spans appear when the traced code runs —")
             print("  start the service (or the job) and look in the same place.")
     return 0 if ok else 1

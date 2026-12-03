@@ -219,31 +219,37 @@ def _patch_servicebus() -> bool:
 def install_asgi_hook() -> bool:
     """Give every Starlette / FastAPI app the Gernas request middleware, with no code in the app.
 
-    Installed at ``import gernas`` at no import cost: Starlette is patched now if it is already
-    imported, otherwise the moment the application imports it. The middleware is only added
-    when the app builds its middleware stack (at startup / first request) **and** the SDK has a
-    ``gernas.yaml`` (started then if needed) with ``auto.asgi`` not false. An app that already
-    added ``GernasASGIMiddleware`` (``configure_asgi_app``) is left as it is.
+    Installed at ``import gernas`` at no import cost: each framework module is patched now if it
+    is already imported, otherwise the moment the application imports it. The middleware is only
+    added when the app builds its middleware stack (at startup / first request) **and** the SDK
+    has a ``gernas.yaml`` (started then if needed) with ``auto.asgi`` not false. An app that
+    already added ``GernasASGIMiddleware`` (``configure_asgi_app``) is left as it is.
+
+    FastAPI (>= 0.133) has its own ``build_middleware_stack`` that does not call Starlette's,
+    so both classes are patched.
     """
     import os
     import sys
 
     if os.environ.get("GERNAS_ENABLED", "").strip().lower() == "false":
         return False
-    if "starlette.applications" in sys.modules:
-        return _patch_starlette()
-    if not any(isinstance(f, _StarletteImportHook) for f in sys.meta_path):
-        sys.meta_path.insert(0, _StarletteImportHook())
+    for module_name, patch in _APP_MODULES.items():
+        if module_name in sys.modules:
+            patch(sys.modules[module_name])
+        elif not any(isinstance(f, _ImportHook) and f.target == module_name for f in sys.meta_path):
+            sys.meta_path.insert(0, _ImportHook(module_name, patch))
     return True
 
 
-class _StarletteImportHook:
-    """Patches ``starlette.applications`` right after the application imports it."""
+class _ImportHook:
+    """Runs *patch* on a module right after the application imports it (one shot)."""
 
-    _target = "starlette.applications"
+    def __init__(self, target: str, patch: Any) -> None:
+        self.target = target
+        self._patch = patch
 
     def find_spec(self, name: str, path: Any = None, target: Any = None) -> Any:
-        if name != self._target:
+        if name != self.target:
             return None
         import importlib.util
         import sys
@@ -254,16 +260,52 @@ class _StarletteImportHook:
             return spec
         loader = spec.loader
         original_exec = loader.exec_module
+        patch = self._patch
 
         def exec_module(module: Any) -> None:
             original_exec(module)
             try:
-                _patch_starlette(module)
+                patch(module)
             except Exception:  # noqa: BLE001 - never break the application's import
                 pass
 
         loader.exec_module = exec_module  # type: ignore[method-assign]
         return spec
+
+
+def _add_middleware(app_object: Any, app: Any) -> Any:
+    """The built stack *app*, wrapped in GernasASGIMiddleware when the SDK is configured for it."""
+    try:
+        from gernas import settings
+        from gernas.adapters.asgi import GernasASGIMiddleware
+
+        if isinstance(app, GernasASGIMiddleware):  # already wrapped (a parent class's patch)
+            return app
+        if any(getattr(m, "cls", None) is GernasASGIMiddleware for m in getattr(app_object, "user_middleware", [])):
+            return app
+        catalogue = settings.current() or settings.auto_configure()
+        if catalogue is None or (catalogue.auto or {}).get("asgi", True) is False:
+            return app
+        _done.add("asgi")
+        return GernasASGIMiddleware(app)
+    except Exception as exc:  # noqa: BLE001 - never break the app's start-up
+        _log.warning("gernas: request middleware not added: %s", exc)
+        return app
+
+
+def _patch_app_class(cls: Any) -> bool:
+    """Wrap ``build_middleware_stack`` where *cls* defines it itself."""
+    if "build_middleware_stack" not in vars(cls) or _marked(cls.build_middleware_stack):
+        return True
+    original = cls.build_middleware_stack
+
+    @functools.wraps(original)
+    def build_middleware_stack(self: Any) -> Any:
+        return _add_middleware(self, original(self))
+
+    setattr(build_middleware_stack, _MARK, True)
+    cls.build_middleware_stack = build_middleware_stack  # type: ignore[method-assign]
+    return True
 
 
 def _patch_starlette(module: Any = None) -> bool:
@@ -272,32 +314,15 @@ def _patch_starlette(module: Any = None) -> bool:
             import starlette.applications as module  # noqa: PLC0415
         except ImportError:
             return False
-    Starlette = module.Starlette  # noqa: N806
-    if _marked(Starlette.build_middleware_stack):
-        return True
-    original = Starlette.build_middleware_stack
+    return _patch_app_class(module.Starlette)
 
-    @functools.wraps(original)
-    def build_middleware_stack(self: Any) -> Any:
-        app = original(self)
-        try:
-            from gernas import settings
-            from gernas.adapters.asgi import GernasASGIMiddleware
 
-            if any(getattr(m, "cls", None) is GernasASGIMiddleware for m in getattr(self, "user_middleware", [])):
-                return app
-            catalogue = settings.current() or settings.auto_configure()
-            if catalogue is None or (catalogue.auto or {}).get("asgi", True) is False:
-                return app
-            _done.add("asgi")
-            return GernasASGIMiddleware(app)
-        except Exception as exc:  # noqa: BLE001 - never break the app's start-up
-            _log.warning("gernas: request middleware not added: %s", exc)
-            return app
+def _patch_fastapi(module: Any) -> bool:
+    return _patch_app_class(module.FastAPI)
 
-    setattr(build_middleware_stack, _MARK, True)
-    Starlette.build_middleware_stack = build_middleware_stack  # type: ignore[method-assign]
-    return True
+
+#: framework module -> how to patch it (each is patched when it is imported)
+_APP_MODULES = {"starlette.applications": _patch_starlette, "fastapi.applications": _patch_fastapi}
 
 
 def enable(*, threads: bool = True, http_clients: Iterable[str] | None = None, servicebus: bool = True) -> list[str]:

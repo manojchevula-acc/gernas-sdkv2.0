@@ -293,7 +293,7 @@ REGISTRY: dict[str, FieldSpec] = {
     'gernas.error_category': FieldSpec('gernas.error_category', 'outcome', 'string', 'conditional', 'internal', 'bounded', 'keep', ('timeout', 'rate_limit', 'auth', 'policy', 'validation', 'dependency', 'cancelled', 'internal')),
     'gernas.channel': FieldSpec('gernas.channel', 'component_signals', 'string', 'conditional', 'internal', 'bounded', 'keep', ()),
     'gernas.request_type': FieldSpec('gernas.request_type', 'component_signals', 'string', 'conditional', 'internal', 'bounded', 'keep', ()),
-    'gernas.termination_reason': FieldSpec('gernas.termination_reason', 'component_signals', 'string', 'always', 'internal', 'bounded', 'keep', ('completed', 'max_steps', 'timeout', 'policy_block', 'abandoned', 'error', 'human_rejected')),
+    'gernas.termination_reason': FieldSpec('gernas.termination_reason', 'component_signals', 'string', 'always', 'internal', 'bounded', 'keep', ('completed', 'max_steps', 'timeout', 'policy_block', 'abandoned', 'error', 'human_rejected', 'interrupted')),
     'gernas.step_count': FieldSpec('gernas.step_count', 'component_signals', 'int', 'conditional', 'internal', 'bounded', 'keep', ()),
     'gernas.retry_count': FieldSpec('gernas.retry_count', 'component_signals', 'int', 'conditional', 'internal', 'bounded', 'keep', ()),
     'gernas.loop_detected': FieldSpec('gernas.loop_detected', 'component_signals', 'boolean', 'conditional', 'internal', 'bounded', 'keep', ()),

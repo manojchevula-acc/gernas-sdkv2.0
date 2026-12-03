@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -52,11 +53,8 @@ def estimate_cost(
     card = _load(rate_card_path)
     if not card:
         return None
-    for rate in card.get("rates", []):
-        if str(rate.get("model", "")).lower() != model_id.lower():
-            continue
-        if str(rate.get("provider", "*")).lower() not in ("*", (provider or "").lower()):
-            continue
+    rate = _match(card.get("rates", []), model_id.lower(), (provider or "").lower())
+    if rate is not None:
         try:
             cost = (token_input or 0) / 1000.0 * float(rate["input_per_1k"]) + (token_output or 0) / 1000.0 * float(
                 rate.get("output_per_1k", 0.0)
@@ -64,4 +62,23 @@ def estimate_cost(
         except (KeyError, TypeError, ValueError):
             return None
         return round(cost, 8)
+    return None
+
+
+#: a version / date suffix: ``-2024-08-06``, ``-0613``, ``-20241022`` — never ``-mini`` or ``-turbo``
+_VERSION_SUFFIX = re.compile(r"\d[\d-]*")
+
+
+def _match(rates: list, model: str, provider: str) -> dict | None:
+    """The rate for *model*: an exact entry, else the entry it is a dated version of
+    (``gpt-4o`` prices ``gpt-4o-2024-08-06``, the name providers report back — but not
+    ``gpt-4o-mini``, which is a different model with its own price)."""
+    usable = [r for r in rates if str(r.get("provider", "*")).lower() in ("*", provider)]
+    exact = [r for r in usable if str(r.get("model", "")).lower() == model]
+    if exact:
+        return exact[0]
+    for rate in sorted(usable, key=lambda r: -len(str(r.get("model", "")))):
+        base = str(rate.get("model", "")).lower()
+        if base and model.startswith(base + "-") and _VERSION_SUFFIX.fullmatch(model[len(base) + 1 :]):
+            return rate
     return None

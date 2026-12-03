@@ -224,12 +224,12 @@ def test_guide_option_prints_the_guide(monkeypatch, tmp_path, capsys):
     assert "HOW GERNAS WORKS" in out and "no\n     init() call" in out
 
 
-def test_go_live_switches_the_exporter_after_a_yes(monkeypatch, tmp_path):
+def test_go_live_switches_the_file_default_only_when_asked(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "gernas.yaml").write_text(
         "schema_version: 1\napplication:\n  service_name: svc\nexport:\n  exporter: jsonl\n", encoding="utf-8"
     )
-    _answers(monkeypatch, "7", "1", "team-ns", "y", "0")
+    _answers(monkeypatch, "7", "2", "team-ns", "y", "0")  # 2 = make the Collector the file's default
     assert menu.main([]) == 0
     text = (tmp_path / "gernas.yaml").read_text(encoding="utf-8")
     assert "exporter: ${GERNAS_EXPORTER:-otlp}" in text

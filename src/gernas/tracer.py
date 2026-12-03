@@ -114,6 +114,7 @@ class CountingSpanExporter(SpanExporter):
             spans = [s for s in spans if getattr(s.instrumentation_scope, "name", None) not in self._suppressed]
             if not spans:
                 return SpanExportResult.SUCCESS
+        spans = [redaction.redact_span(s) for s in spans]  # every span, whichever library wrote it
         try:
             result = self._inner.export(spans)
         except Exception:  # noqa: BLE001
@@ -199,6 +200,51 @@ class _BaggageSpanProcessor(SpanProcessor):
         return True
 
 
+class _IdentitySpanProcessor(SpanProcessor):
+    """Writes the identity envelope on every span when Gernas attached to another tool's provider.
+
+    That provider's resource is not Gernas's, so ``service`` / use case / application / domain /
+    environment would otherwise be missing from spans that are not written by the SDK.
+    """
+
+    def __init__(self, envelope: Mapping[str, str]) -> None:
+        self._envelope = dict(envelope)
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        try:
+            for key, value in self._envelope.items():
+                if not (span.attributes or {}).get(key):
+                    span.set_attribute(key, value)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_end(self, span: ReadableSpan) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        pass
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        return True
+
+
+def _compose_propagator() -> CompositePropagator:
+    """W3C trace context + Gernas baggage, keeping any other propagator the app configured
+    (B3, X-Ray, Jaeger …) instead of replacing the global one."""
+    from opentelemetry.baggage.propagation import W3CBaggagePropagator
+    from opentelemetry.propagate import get_global_textmap
+
+    from gernas.context import GernasBaggagePropagator
+
+    existing = get_global_textmap()
+    others = [
+        p
+        for p in getattr(existing, "_propagators", [existing])
+        if not isinstance(p, (TraceContextTextMapPropagator, W3CBaggagePropagator))
+    ]
+    return CompositePropagator([TraceContextTextMapPropagator(), GernasBaggagePropagator(), *others])
+
+
 @dataclass
 class GernasHandle:
     config: GernasConfig
@@ -278,6 +324,7 @@ def init_gernas(
         if isinstance(existing, TracerProvider):
             tracer_provider = existing
             _log.warning("gernas: an SDK TracerProvider already exists; attaching Gernas processors to it")
+            tracer_provider.add_span_processor(_IdentitySpanProcessor(cfg.envelope))
         else:
             tracer_provider = TracerProvider(
                 resource=resource,
@@ -290,9 +337,7 @@ def init_gernas(
         )
         if tracer_provider is not existing:
             trace.set_tracer_provider(tracer_provider)
-        from gernas.context import GernasBaggagePropagator
-
-        set_global_textmap(CompositePropagator([TraceContextTextMapPropagator(), GernasBaggagePropagator()]))
+        set_global_textmap(_compose_propagator())
 
         meter_provider = None
         try:
@@ -300,13 +345,21 @@ def init_gernas(
                 build_metric_exporter(cfg), export_interval_millis=cfg.metric_interval_ms
             )
             meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
-            metrics.set_meter_provider(meter_provider)
+            if isinstance(metrics.get_meter_provider(), MeterProvider):
+                # another tool owns the global provider; Gernas instruments use their own
+                # (gernas._metrics reads the handle), so its metrics are still exported
+                _log.info("gernas: a MeterProvider already exists; Gernas metrics use their own")
+            else:
+                metrics.set_meter_provider(meter_provider)
         except Exception as exc:  # noqa: BLE001
             _log.warning("gernas: metrics disabled: %s", exc)
 
         logger_provider = _init_logs(cfg, resource, build_log_exporter)
         _handle = GernasHandle(cfg, tracer_provider, meter_provider, logger_provider)
-        _register_sdk_metrics()
+        from gernas import _metrics
+
+        _metrics.reset()  # instruments made before start-up are rebuilt on Gernas's provider
+        _register_sdk_metrics(meter_provider)
         return _handle
 
 
@@ -334,11 +387,11 @@ def _init_logs(cfg: GernasConfig, resource: Any, build_log_exporter: Any) -> Any
         return None
 
 
-def _register_sdk_metrics() -> None:
+def _register_sdk_metrics(meter_provider: Any = None) -> None:
     try:
         from opentelemetry.metrics import CallbackOptions, Observation
 
-        meter = metrics.get_meter("gernas", __version__)
+        meter = (meter_provider or metrics.get_meter_provider()).get_meter("gernas", __version__)
         for name, counter, unit in (
             (Metric.SDK_DROPPED_SPANS, dropped_spans, "{span}"),
             (Metric.SDK_DROPPED_LOGS, dropped_logs, "{log}"),
@@ -358,23 +411,28 @@ _runtime_handles: list[GernasHandle] = []
 _atexit_hooked = False
 
 
-def _flush_runtime_handles() -> None:
-    """Flush anything still open at interpreter exit (a killed process never reaches ``__exit__``)."""
+def _shutdown_runtime_handles() -> None:
+    """Flush and shut down, once, at interpreter exit (also covers a process that never leaves the block)."""
     for handle in list(_runtime_handles):
         try:
             handle.flush()
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            handle.shutdown()
 
 
 @contextmanager
 def runtime(*, enabled: bool | None = None, default_exporter: str | None = None):
-    """Initialise the SDK for the life of a block; always flush and shut down.
+    """Initialise the SDK for a block; everything recorded in it is flushed when it ends.
 
     No-op unless ``GERNAS_ENABLED=true`` (or *enabled* is True) — the block then runs
     untraced and yields ``None``. ``default_exporter`` sets ``GERNAS_EXPORTER`` for the
-    block when it is not already configured. A process-level ``atexit`` flush covers
-    the case where the process is terminated rather than leaving the block.
+    block when it is not already configured.
+
+    The SDK is shut down once, at interpreter exit — not at the end of the block. OTel
+    allows one tracer provider per process, so a block that shut it down would leave a
+    second ``runtime()`` (or any later ``init_gernas()``) with a dead provider.
     """
     import atexit
     import os
@@ -392,9 +450,10 @@ def runtime(*, enabled: bool | None = None, default_exporter: str | None = None)
         os.environ["GERNAS_EXPORTER"] = default_exporter
 
     handle = init_gernas()
-    _runtime_handles.append(handle)
+    if handle not in _runtime_handles:
+        _runtime_handles.append(handle)
     if not _atexit_hooked:
-        atexit.register(_flush_runtime_handles)
+        atexit.register(_shutdown_runtime_handles)
         _atexit_hooked = True
     try:
         yield handle
@@ -402,10 +461,5 @@ def runtime(*, enabled: bool | None = None, default_exporter: str | None = None)
         try:
             handle.flush()
         finally:
-            handle.shutdown()
-            try:
-                _runtime_handles.remove(handle)
-            except ValueError:
-                pass
             if default_exporter and previous is None:
                 os.environ.pop("GERNAS_EXPORTER", None)

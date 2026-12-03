@@ -49,8 +49,22 @@ def missing(config: str, source: str = ".") -> list[tuple[str, str, dict[str, st
         for line in lines:
             key, _, value = line.partition(": ")
             overrides[key] = value
+        argument = _first_argument(project, site.qualified, site.function)
+        if section in ("use_cases", "context") and argument:
+            # the suggestion names the function's real argument, so it reads as this code
+            overrides["transaction_id"] = f"{{from_arg: {argument}.transactionId}}"
         out.append((name, section, overrides, site.where))
     return out
+
+
+def _first_argument(project: object, qualified: str, function: str) -> str | None:
+    """The first real parameter of the decorated function (``self`` / ``cls`` skipped)."""
+    functions = getattr(project, "functions", {})
+    for _path, node in functions.get(qualified) or functions.get(function) or []:
+        names = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)]
+        names = [n for n in names if n not in ("self", "cls")]
+        return names[0] if names else None
+    return None
 
 
 def _section_header(lines: list[str], section: str) -> tuple[int, bool] | None:
@@ -64,6 +78,29 @@ def _section_header(lines: list[str], section: str) -> tuple[int, bool] | None:
 
 
 _FOOTER = "# Other sections you can add when the code needs them: "
+
+#: notes `gernas init` writes for a file with no entries; untrue once sync adds one
+_STALE = {
+    "# No @gernas.trace functions were found, so no component sections are needed.": (
+        "# Functions you decorate yourself are listed below, so they do not run untraced."
+    ),
+    "# No @gernas.trace functions were found yet. Run `gernas instrument .` (menu step 2) to": None,
+    "# decorate your entry point, then `gernas sync .` (menu step 3) adds its entry here.": None,
+}
+
+
+def _without_stale_notes(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    for line in lines:
+        if line in _STALE:
+            replacement = _STALE[line]
+            if replacement is None:
+                if out and not out[-1].strip():
+                    out.pop()  # the blank line that introduced the dropped note
+                continue
+            line = replacement
+        out.append(line)
+    return out
 
 
 def _drop_example(lines: list[str], index: int) -> None:
@@ -123,9 +160,10 @@ def add_entries(text: str, entries: list[tuple[str, str, dict[str, str], str]]) 
     """*text* with the entries added; also returns the names that need adding by hand."""
     from gernas.cli.init import _entry, template_sections
 
-    lines = text.splitlines()
+    lines = _without_stale_notes(text.splitlines()) if entries else text.splitlines()
     by_hand: list[str] = []
-    for name, section, overrides, _where in entries:
+    # each entry goes right under its section header, so adding them last-first keeps code order
+    for name, section, overrides, _where in reversed(entries):
         body = _entry(section, name, active=True, overrides=overrides)
         header = _section_header(lines, section)
         if header is not None:

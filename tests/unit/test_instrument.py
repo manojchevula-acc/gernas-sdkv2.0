@@ -111,3 +111,58 @@ def test_a_declared_name_with_no_function_is_reported(tmp_path, capsys):
 def test_no_config_is_reported_plainly(tmp_path, capsys):
     assert instrument.main([str(tmp_path)]) == 2
     assert "no gernas.yaml found" in capsys.readouterr().err
+
+
+def _compiles(text: str) -> None:
+    compile(text, "app.py", "exec", dont_inherit=True)  # stricter than ast.parse: __future__ placement
+
+
+def test_the_import_goes_below_a_future_import(tmp_path):
+    source = '"""Doc."""\nfrom __future__ import annotations\n\nimport os\n\n\n' + APP
+    root = _project(tmp_path, source)
+    assert instrument.main([str(root), "--yes"]) == 0
+    text = (root / "app.py").read_text(encoding="utf-8")
+    assert text.index("from __future__") < text.index("import gernas") < text.index("import os")
+    _compiles(text)
+
+
+def test_the_import_goes_below_a_future_import_with_no_docstring(tmp_path):
+    root = _project(tmp_path, "from __future__ import annotations\n\n" + APP)
+    assert instrument.main([str(root), "--yes"]) == 0
+    text = (root / "app.py").read_text(encoding="utf-8")
+    assert text.startswith("from __future__ import annotations\n")
+    _compiles(text)
+
+
+def test_a_module_whose_name_starts_with_gernas_is_not_mistaken_for_the_import(tmp_path):
+    for line in ("from src.observability import gernas_telemetry", "import gernas_telemetry as _gt"):
+        root = _project(tmp_path, f"{line}\n# import gernas — not yet\n\n\n" + APP)
+        assert instrument.main([str(root), "--yes"]) == 0
+        text = (root / "app.py").read_text(encoding="utf-8")
+        assert "\nimport gernas\n" in text or text.startswith("import gernas\n"), line
+        assert ast.parse(text).body[0].names[0].name == "gernas"
+
+
+def test_from_gernas_import_trace_still_gets_the_module_import(tmp_path):
+    root = _project(tmp_path, "from gernas import trace\n\n\n" + APP)
+    assert instrument.main([str(root), "--yes"]) == 0
+    text = (root / "app.py").read_text(encoding="utf-8")
+    assert text.startswith("import gernas\n")
+
+
+def test_a_project_wrapper_decorator_counts_as_traced(tmp_path):
+    source = (
+        "from src.observability import gernas_telemetry as _gt\n\n\n"
+        "@_gt.trace_use_case(channel='api')\ndef handle_message(message):\n    return {}\n"
+    )
+    root = _project(tmp_path, source)
+    targets, _ = instrument.find_targets(str(root / "gernas.yaml"), str(root))
+    assert targets == []
+
+
+def test_a_result_that_would_not_import_is_never_written(tmp_path, monkeypatch, capsys):
+    root = _project(tmp_path)
+    monkeypatch.setattr(instrument, "_with_import", lambda text: text)  # simulate a lost import
+    assert instrument.main([str(root), "--yes"]) == 0
+    assert "would not import" in capsys.readouterr().out
+    assert (root / "app.py").read_text(encoding="utf-8") == APP

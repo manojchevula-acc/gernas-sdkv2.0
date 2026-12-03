@@ -133,6 +133,16 @@ def _enable_windows_truststore() -> None:
     truststore.inject_into_ssl()
 
 
+def _tls_setup(cfg: GernasConfig) -> None:
+    """Use the OS trust store, but only when something leaves the machine over TLS.
+
+    A laptop writing logs/telemetry.jsonl makes no TLS connection, so it should not be
+    warned about a missing CA bundle.
+    """
+    if cfg.exporter == "otlp" or getattr(cfg, "opik_enabled", False):
+        _enable_windows_truststore()
+
+
 class _MultiSpanExporter(SpanExporter):
     def __init__(self, exporters: Sequence[SpanExporter]) -> None:
         self._exporters = exporters
@@ -212,7 +222,7 @@ class _OpikThreadSpanExporter(SpanExporter):
 
 
 def build_span_exporter(cfg: GernasConfig) -> SpanExporter:
-    _enable_windows_truststore()
+    _tls_setup(cfg)
     if cfg.exporter == "jsonl":
         exporter: SpanExporter = ConsoleSpanExporter(
             out=_JsonlStream(cfg.jsonl_path), formatter=lambda span: _jsonl_record("span", span)
@@ -239,7 +249,7 @@ def build_span_exporter(cfg: GernasConfig) -> SpanExporter:
 
 
 def build_metric_exporter(cfg: GernasConfig) -> MetricExporter:
-    _enable_windows_truststore()
+    _tls_setup(cfg)
     if cfg.exporter == "jsonl":
         return ConsoleMetricExporter(
             out=_JsonlStream(cfg.jsonl_path), formatter=lambda data: _jsonl_record("metrics", data)
@@ -260,7 +270,7 @@ def build_metric_exporter(cfg: GernasConfig) -> MetricExporter:
 
 
 def build_log_exporter(cfg: GernasConfig) -> Any:
-    _enable_windows_truststore()
+    _tls_setup(cfg)
     if cfg.exporter == "off":
         return _NoOpLogExporter()
     if cfg.exporter in ("console", "jsonl"):

@@ -7,6 +7,11 @@
 | function / MCP tool execution  | ``tool.call`` | :class:`GernasFunctionMiddleware` |
 | workflow executor              | ``agent.step``| ``@gernas.trace`` (``steps:`` entry) on the executor handler |
 
+Streamed runs (``agent.run(..., stream=True)``) keep ``agent.run`` and ``llm.call`` open until
+the stream has been read, and record usage from its final response: the spans end through the
+``ResponseStream`` result / cleanup hooks, and everything the stream does while it is read
+(the model call, tool calls) nests under them through its pull context.
+
     from gernas.adapters.agent_framework import gernas_middleware
     Agent(client, name="DataAgent", middleware=[*gernas_middleware("data_agent", agent_type="worker",
                                                                     provider="azure_openai", mcp_server="crm_mcp")])
@@ -16,8 +21,12 @@ Requires ``agent-framework`` (``pip install gernas-telemetry[agent-framework]``)
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
+
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 
 from agent_framework import (
     AgentContext,
@@ -28,12 +37,90 @@ from agent_framework import (
     FunctionMiddleware,
 )
 
-from gernas.decorators._core import Call, wrap
+from gernas.attributes import Ctx
+from gernas.decorators._core import Call, Spec, _begin, _end, _guard, apply_failure, wrap
 from gernas.decorators.agent import AgentSpec
 from gernas.decorators.llm import LLMSpec
 from gernas.decorators.tool import ToolSpec
+from gernas.run_state import bind, unbind
+from gernas.tracer import safe_set
 
 Next = Callable[[], Awaitable[None]]
+
+
+@contextmanager
+def _inside(span: Any, run: Any) -> Iterator[None]:
+    """*span* (and *run*) current for one pull of a stream, so what it runs nests under them."""
+    token = otel_context.attach(trace.set_span_in_context(span))
+    run_token = bind(run) if run is not None else None
+    try:
+        yield
+    finally:
+        if run_token is not None:
+            unbind(run_token)
+        otel_context.detach(token)
+
+
+async def _process(spec: Spec, run_sync: Callable[..., Awaitable[Any]], context: Any, call_next: Next) -> None:
+    """Run one middleware step; a streamed step's span ends when its stream does, not on return."""
+    stream_mode = bool(getattr(context, "stream", False))
+    if not stream_mode:
+        await run_sync(context, call_next)
+        return
+    call = Call(run_sync, (context, call_next), {})
+    try:
+        span, token = _begin(spec, call)
+    except Exception:  # noqa: BLE001 - a span that cannot start leaves the step untraced
+        await call_next()
+        return
+    activation = _guard(spec.activate, span, call)
+    try:
+        await call_next()
+    except BaseException as exc:
+        _guard(spec.deactivate, call, activation)
+        _end(spec, span, call, exc, token)
+        raise
+    _guard(spec.deactivate, call, activation)
+    otel_context.detach(token)  # the stream is read later, by the caller, outside this call
+    stream = getattr(context, "result", None)
+    if not all(hasattr(stream, h) for h in ("with_result_hook", "with_cleanup_hook", "with_pull_context_manager")):
+        _end(spec, span, call, None, None)  # not a ResponseStream: nothing to wait for
+        return
+    run = call.state.get("run")
+    ended: list[bool] = []
+
+    def finish(final: Any, exc: BaseException | None) -> None:
+        if ended:
+            return
+        ended.append(True)
+        if exc is None and final is not None:
+            _guard(spec.success, span, call, final)
+            _guard(apply_failure, spec, span, call, final)
+        _end(spec, span, call, exc, None)
+
+    def first_update(update: Any) -> Any:
+        if "ttft" not in call.state:
+            call.state["ttft"] = call.elapsed_ms()
+            safe_set(span, Ctx.TTFT_MS, call.state["ttft"])
+        return update
+
+    def on_result(final: Any) -> Any:
+        finish(final, None)
+        return final
+
+    def on_cleanup() -> None:
+        error = getattr(stream, "_stream_error", None)  # set by ResponseStream when reading failed
+        if error is not None:
+            finish(None, error)
+
+    try:
+        stream.with_pull_context_manager(lambda: _inside(span, run))
+        if isinstance(spec, LLMSpec) and hasattr(stream, "with_transform_hook"):
+            stream.with_transform_hook(first_update)
+        stream.with_result_hook(on_result)
+        stream.with_cleanup_hook(on_cleanup)
+    except Exception:  # noqa: BLE001 - an unexpected stream type: end now rather than never
+        finish(None, None)
 
 
 class _AgentSpec(AgentSpec):
@@ -50,7 +137,8 @@ class GernasAgentMiddleware(AgentMiddleware):
         def agent_name(context: AgentContext, call_next: Next) -> str:
             return getattr(context.agent, "name", None) or agent_id
 
-        self._run = wrap(self._invoke, _AgentSpec(agent_id, agent_name, version, agent_type, "agent_framework"))
+        self._spec = _AgentSpec(agent_id, agent_name, version, agent_type, "agent_framework")
+        self._run = wrap(self._invoke, self._spec)
 
     @staticmethod
     async def _invoke(context: AgentContext, call_next: Next) -> Any:
@@ -58,7 +146,7 @@ class GernasAgentMiddleware(AgentMiddleware):
         return context.result
 
     async def process(self, context: AgentContext, call_next: Next) -> None:
-        await self._run(context, call_next)
+        await _process(self._spec, self._run, context, call_next)
 
 
 class _ChatSpec(LLMSpec):
@@ -82,9 +170,8 @@ class GernasChatMiddleware(ChatMiddleware):
         prompt_template_id: str | None = None,
         prompt_version: str | None = None,
     ) -> None:
-        self._run = wrap(
-            self._invoke, _ChatSpec(None, provider, deployment_id, prompt_template_id, prompt_version, None)
-        )
+        self._spec = _ChatSpec(None, provider, deployment_id, prompt_template_id, prompt_version, None)
+        self._run = wrap(self._invoke, self._spec)
 
     @staticmethod
     async def _invoke(context: ChatContext, call_next: Next) -> Any:
@@ -92,7 +179,7 @@ class GernasChatMiddleware(ChatMiddleware):
         return context.result
 
     async def process(self, context: ChatContext, call_next: Next) -> None:
-        await self._run(context, call_next)
+        await _process(self._spec, self._run, context, call_next)
 
 
 class _FunctionSpec(ToolSpec):

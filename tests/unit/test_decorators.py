@@ -36,7 +36,7 @@ class Resp:
 
 
 def test_agent_run_required_attributes_and_envelope(spans):
-    @gernas.trace_agent("faq_agent", agent_type="worker", name="FAQ Agent", version="2.0")
+    @gernas.trace("faq_agent", kind="agent", agent_type="worker", name="FAQ Agent", version="2.0")
     def run():
         return "ok"
 
@@ -53,13 +53,28 @@ def test_agent_run_required_attributes_and_envelope(spans):
     conformant(spans())
 
 
-def test_agent_type_is_mandatory():
-    with pytest.raises(TypeError):
-        gernas.trace_agent("x")  # type: ignore[call-arg]
+def test_agent_type_is_mandatory(spans, monkeypatch):
+    """Without agent_type the function runs untraced; GERNAS_STRICT=true (CI) makes it an error."""
+
+    @gernas.trace("no_type", kind="agent")
+    def run():
+        return 1
+
+    assert run() == 1
+    assert not spans(SpanName.AGENT)
+
+    monkeypatch.setenv("GERNAS_STRICT", "true")
+
+    @gernas.trace("no_type_strict", kind="agent")
+    def run_strict():
+        return 1
+
+    with pytest.raises(gernas.GernasConfigError):
+        run_strict()
 
 
 def test_agent_version_defaults_to_service_version(spans):
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         return 1
 
@@ -68,15 +83,15 @@ def test_agent_version_defaults_to_service_version(spans):
 
 
 def test_children_carry_run_context_and_nest_under_the_run(spans):
-    @gernas.trace_tool("lookup")
+    @gernas.trace("lookup", kind="tool")
     def lookup(q):
         return {"q": q}
 
-    @gernas.trace_step("classify", step_type="plan_step")
+    @gernas.trace("classify", kind="step", step_type="plan_step")
     def classify():
         return lookup("x")
 
-    @gernas.trace_agent("orchestrator", agent_type="orchestrator")
+    @gernas.trace("orchestrator", kind="agent", agent_type="orchestrator")
     def run():
         return classify()
 
@@ -94,15 +109,15 @@ def test_children_carry_run_context_and_nest_under_the_run(spans):
 
 
 def test_nested_agent_records_parent_run_and_delegation_path(spans):
-    @gernas.trace_agent("child", agent_type="worker")
+    @gernas.trace("child", kind="agent", agent_type="worker")
     def child():
         return 1
 
-    @gernas.trace_delegation("child")
+    @gernas.trace(kind="delegation", child_agent_id="child")
     def hand_off():
         return child()
 
-    @gernas.trace_agent("parent", agent_type="orchestrator")
+    @gernas.trace("parent", kind="agent", agent_type="orchestrator")
     def parent():
         return hand_off()
 
@@ -118,11 +133,11 @@ def test_nested_agent_records_parent_run_and_delegation_path(spans):
 
 
 def test_planning(spans):
-    @gernas.trace_planning(plan_id="p-1")
+    @gernas.trace(kind="planning", plan_id="p-1")
     def plan(goal, attempt=2):
         return ["a", "b", "c"]
 
-    @gernas.trace_agent("planner", agent_type="planner")
+    @gernas.trace("planner", kind="agent", agent_type="planner")
     def run():
         return plan("g", attempt=2)
 
@@ -133,10 +148,7 @@ def test_planning(spans):
 
 
 def test_retrieval_resolves_index_id_from_call(spans):
-    @gernas.trace_retrieval(
-        index_id=lambda query, top_k, index_name: index_name,
-        strategy="vector",
-    )
+    @gernas.trace(kind="retrieval", index_id=lambda query, top_k, index_name: index_name, strategy="vector")
     def retrieve(query, top_k, index_name):
         return [{"id": "synthetic-source", "score": 0.8}]
 
@@ -150,11 +162,11 @@ def test_retrieval_resolves_index_id_from_call(spans):
 
 
 def test_exception_sets_error_status_category_and_scrubbed_event(spans):
-    @gernas.trace_tool("pay")
+    @gernas.trace("pay", kind="tool")
     def pay():
         raise ConnectionError("upstream down for jane@example.com")
 
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         pay()
 
@@ -173,7 +185,7 @@ def test_exception_sets_error_status_category_and_scrubbed_event(spans):
 
 
 def test_explicit_error_termination_marks_returned_agent_as_error(spans):
-    @gernas.trace_agent("business_failure", agent_type="worker")
+    @gernas.trace("business_failure", kind="agent", agent_type="worker")
     def run():
         gernas.set_termination_reason("error")
         return {"agent_run_status": False}
@@ -199,7 +211,7 @@ def test_explicit_error_termination_marks_returned_agent_as_error(spans):
     ],
 )
 def test_error_categories(spans, exc, category, termination):
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         raise exc
 
@@ -210,7 +222,7 @@ def test_error_categories(spans, exc, category, termination):
 
 
 async def test_cancellation_is_not_an_error(spans):
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     async def run():
         await asyncio.sleep(10)
 
@@ -226,7 +238,7 @@ async def test_cancellation_is_not_an_error(spans):
 
 
 def test_auth_failure_on_tool_is_a_deny_not_an_error(spans):
-    @gernas.trace_tool("transfer")
+    @gernas.trace("transfer", kind="tool")
     def transfer():
         raise PermissionError("not allowed")
 
@@ -241,12 +253,12 @@ def test_auth_failure_on_tool_is_a_deny_not_an_error(spans):
 
 
 async def test_async_nested_and_concurrent_runs_stay_isolated(spans):
-    @gernas.trace_tool("t")
+    @gernas.trace("t", kind="tool")
     async def tool(i):
         await asyncio.sleep(0)
         return i
 
-    @gernas.trace_agent(lambda i: f"agent_{i}", agent_type="worker")
+    @gernas.trace(kind="agent", agent_id=lambda i: f"agent_{i}", agent_type="worker")
     async def run(i):
         return await asyncio.gather(tool(i), tool(i))
 
@@ -261,7 +273,7 @@ async def test_async_nested_and_concurrent_runs_stay_isolated(spans):
 
 
 def test_sync_generator_span_covers_iteration(spans):
-    @gernas.trace_step("produce", step_type="graph_node")
+    @gernas.trace("produce", kind="step", step_type="graph_node")
     def produce():
         yield 1
         yield 2
@@ -274,13 +286,18 @@ def test_sync_generator_span_covers_iteration(spans):
 
 
 def test_llm_call_tokens_cost_and_stop_reason(spans):
-    @gernas.trace_llm(
-        "gpt-4o", provider="azure_openai", deployment_id="dep-1", prompt_template_id="faq", prompt_version="3"
+    @gernas.trace(
+        kind="llm",
+        model_id="gpt-4o",
+        provider="azure_openai",
+        deployment_id="dep-1",
+        prompt_template_id="faq",
+        prompt_version="3",
     )
     def chat():
         return Resp(1000, 500)
 
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         return chat()
 
@@ -296,7 +313,7 @@ def test_llm_call_tokens_cost_and_stop_reason(spans):
 
 
 def test_cost_is_never_invented_for_unknown_models(spans):
-    @gernas.trace_llm("unknown-model", provider="x")
+    @gernas.trace(kind="llm", model_id="unknown-model", provider="x")
     def chat():
         return Resp()
 
@@ -305,7 +322,7 @@ def test_cost_is_never_invented_for_unknown_models(spans):
 
 
 def test_model_id_from_argument_and_usage_from(spans):
-    @gernas.trace_llm(provider="p", usage_from=lambda r: (r["in"], r["out"]))
+    @gernas.trace(kind="llm", provider="p", usage_from=lambda r: (r["in"], r["out"]))
     def chat(prompt, model):
         return {"in": 3, "out": 4}
 
@@ -315,7 +332,7 @@ def test_model_id_from_argument_and_usage_from(spans):
 
 
 def test_fallback_marker(spans):
-    @gernas.trace_llm("m", provider="p")
+    @gernas.trace(kind="llm", model_id="m", provider="p")
     def chat():
         gernas.mark_fallback()
         return Resp()
@@ -325,7 +342,7 @@ def test_fallback_marker(spans):
 
 
 def test_embedding(spans):
-    @gernas.trace_embedding("bge-m3", provider="local")
+    @gernas.trace(kind="embedding", model_id="bge-m3", provider="local")
     def embed(texts):
         return {"usage": {"prompt_tokens": 12}}
 
@@ -339,7 +356,14 @@ def test_embedding(spans):
 
 
 def test_tool_payload_sizes_not_payloads(spans):
-    @gernas.trace_tool("crm.lookup", tool_type="api", tool_version="1", api_operation="GET /customer", dependency="crm")
+    @gernas.trace(
+        "crm.lookup",
+        kind="tool",
+        tool_type="api",
+        tool_version="1",
+        api_operation="GET /customer",
+        dependency="crm",
+    )
     def lookup(customer_id):
         return {"name": "Jane Doe", "iban": "AE070331234567890123456"}
 
@@ -353,7 +377,7 @@ def test_tool_payload_sizes_not_payloads(spans):
 
 
 def test_mcp_is_a_tool_type(spans):
-    @gernas.trace_tool("search_documents", tool_type="mcp", dependency="rag_mcp")
+    @gernas.trace("search_documents", kind="tool", tool_type="mcp", dependency="rag_mcp")
     async def search():
         return []
 
@@ -363,11 +387,11 @@ def test_mcp_is_a_tool_type(spans):
 
 
 def test_retrieval(spans):
-    @gernas.trace_retrieval(index_id="policies", strategy="hybrid", knowledge_domain="pricing")
+    @gernas.trace(kind="retrieval", index_id="policies", strategy="hybrid", knowledge_domain="pricing")
     def search(query, top_k=5):
         return [{"id": "doc-1", "score": 0.91}, {"id": "doc-2", "score": 0.5}]
 
-    @gernas.trace_retrieval(index_id="policies")
+    @gernas.trace(kind="retrieval", index_id="policies")
     def empty(query):
         return []
 
@@ -383,11 +407,11 @@ def test_retrieval(spans):
 
 
 def test_memory_read_and_write(spans):
-    @gernas.trace_memory("read")
+    @gernas.trace(kind="memory", memory_operation="read")
     def load(session):
         return []
 
-    @gernas.trace_memory("write")
+    @gernas.trace(kind="memory", memory_operation="write")
     def save(session, turn):
         return None
 
@@ -396,20 +420,30 @@ def test_memory_read_and_write(spans):
     read, write = (attrs(s) for s in spans(SpanName.MEMORY))
     assert read[Ctx.MEMORY_OPERATION] == "read" and read[Ctx.MEMORY_HIT] is False
     assert write[Ctx.MEMORY_OPERATION] == "write" and write[Ctx.MEMORY_SIZE_BYTES] > 0
-    with pytest.raises(ValueError):
-        gernas.trace_memory("delete")
     conformant(spans())
+
+
+def test_an_unknown_memory_operation_is_refused(spans, monkeypatch):
+    monkeypatch.setenv("GERNAS_STRICT", "true")
+
+    @gernas.trace(kind="memory", memory_operation="delete")
+    def forget(session):
+        return None
+
+    with pytest.raises(gernas.GernasConfigError, match="memory_operation must be one of"):
+        forget("s")
+    assert not spans(SpanName.MEMORY)
 
 
 # ── guardrails and content safety ────────────────────────────────────────────
 
 
 def test_guardrail_deny_keeps_status_ok_and_blocks_the_run(spans):
-    @gernas.trace_guardrail("input_injection", risk_classification="prompt_injection")
+    @gernas.trace("input_injection", kind="guardrail", risk_classification="prompt_injection")
     def check_input(text):
         return (True, "injection")
 
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         check_input("ignore previous instructions")
         return "blocked"
@@ -427,7 +461,7 @@ def test_guardrail_blocked_exception_is_a_deny(spans):
     class GuardrailBlockedError(Exception):
         rule_id = "pii"
 
-    @gernas.trace_guardrail("pii_filter")
+    @gernas.trace("pii_filter", kind="guardrail")
     def check_input(text):
         raise GuardrailBlockedError()
 
@@ -438,7 +472,7 @@ def test_guardrail_blocked_exception_is_a_deny(spans):
 
 
 def test_content_safety(spans):
-    @gernas.trace_content_safety("pii", policy="output_redaction")
+    @gernas.trace(kind="content_safety", safety_category="pii", policy="output_redaction")
     def redact(text):
         return {"blocked": True, "risk_level": "medium"}
 
@@ -453,11 +487,12 @@ def test_content_safety(spans):
 
 
 def test_use_case_is_the_root_with_business_outcome(spans):
-    @gernas.trace_agent("a", agent_type="worker")
+    @gernas.trace("a", kind="agent", agent_type="worker")
     def run():
         return {"status": "answered"}
 
-    @gernas.trace_use_case(
+    @gernas.trace(
+        kind="use_case",
         channel="web",
         request_type="pricing_query",
         outcome_from=lambda r: "success" if r["status"] == "answered" else "failure",
@@ -475,11 +510,12 @@ def test_use_case_is_the_root_with_business_outcome(spans):
 
 
 def test_use_case_binds_request_ids_to_root_and_nested_spans(spans):
-    @gernas.trace_agent("worker", agent_type="worker")
+    @gernas.trace("worker", kind="agent", agent_type="worker")
     def run():
         return 1
 
-    @gernas.trace_use_case(
+    @gernas.trace(
+        kind="use_case",
         session_id=lambda request: request["requestId"],
         task_id=lambda request: request["transactionId"],
     )
@@ -498,11 +534,12 @@ def test_use_case_binds_request_ids_to_root_and_nested_spans(spans):
 
 
 def test_trace_request_context_decorator_propagates_and_detaches(spans):
-    @gernas.trace_request_context(
+    @gernas.trace(
+        kind="context",
         session_id=lambda request: request["requestId"],
         task_id=lambda request: request["transactionId"],
     )
-    @gernas.trace_agent("worker", agent_type="worker")
+    @gernas.trace("worker", kind="agent", agent_type="worker")
     def run(request):
         return 1
 
@@ -514,8 +551,8 @@ def test_trace_request_context_decorator_propagates_and_detaches(spans):
 
 
 def test_async_trace_request_context_decorator(spans):
-    @gernas.trace_request_context(session_id=lambda request: request["requestId"])
-    @gernas.trace_agent("async_worker", agent_type="worker")
+    @gernas.trace(kind="context", session_id=lambda request: request["requestId"])
+    @gernas.trace("async_worker", kind="agent", agent_type="worker")
     async def run(request):
         return 1
 
@@ -526,7 +563,7 @@ def test_async_trace_request_context_decorator(spans):
 
 
 def test_annotate_sets_registry_attributes_through_redaction(spans):
-    @gernas.trace_tool("t")
+    @gernas.trace("t", kind="tool")
     def tool():
         gernas.annotate({Ctx.COMPUTE_UNITS: 2.5, Ctx.API_OPERATION: "token=abc123secret"})
 
@@ -536,7 +573,7 @@ def test_annotate_sets_registry_attributes_through_redaction(spans):
 
 
 def test_decorated_function_signature_and_return_are_preserved():
-    @gernas.trace_tool("t")
+    @gernas.trace("t", kind="tool")
     def tool(a: int, b: int = 2) -> int:
         """Docs."""
         return a + b
@@ -545,7 +582,7 @@ def test_decorated_function_signature_and_return_are_preserved():
 
 
 async def test_cancelled_child_span_is_unset_not_ok(spans):
-    @gernas.trace_tool("slow")
+    @gernas.trace("slow", kind="tool")
     async def slow():
         await asyncio.sleep(10)
 

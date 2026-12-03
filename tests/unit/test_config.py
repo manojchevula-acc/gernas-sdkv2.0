@@ -253,7 +253,7 @@ try:
 except gernas.GernasConfigError as exc:
     out["error"] = str(exc)
 
-@gernas.trace_agent("a", agent_type="worker")
+@gernas.trace("a", kind="agent", agent_type="worker")
 def run():
     return 1
 out["result"] = run()
