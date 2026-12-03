@@ -1,0 +1,15 @@
+{{- if .Values.priorityClass.enabled }}
+{{/*
+Above application pods on purpose: if the node is under pressure, evicting the agent first
+would take the node's whole telemetry stream with it.
+*/}}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .Values.priorityClass.name }}
+  labels:
+    {{- include "gernas-otel-agent.labels" . | nindent 4 }}
+value: {{ .Values.priorityClass.value }}
+globalDefault: false
+description: GERNAS OTel node agent - carries the node's telemetry egress.
+{{- end }}

@@ -1,0 +1,5 @@
+apim:
+  endpoint: "https://gernas-apim-gateway.bankfab.com/otlp"
+
+podMonitor:
+  enabled: false

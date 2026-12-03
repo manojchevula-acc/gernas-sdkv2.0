@@ -1,0 +1,9 @@
+domain: knowledge
+blueprint: true
+owner: RAG/Search platform
+brief: Knowledge / retrieval context (query text is never captured).
+fields:
+  - {name: KNOWLEDGE_DOMAIN, key: gernas.knowledge_domain, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-014, brief: Knowledge domain searched, example: pricing_policy}
+  - {name: SOURCE_ID, key: gernas.source_id, type: string, required: conditional, sensitivity: internal, cardinality: growing, rollup: false, action: keep, source: GERNAS-REQ-014, brief: Source of the top result, example: doc_12}
+  - {name: INDEX_ID, key: gernas.index_id, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-014, brief: Index / collection searched, example: fab_policies}
+  - {name: RETRIEVAL_STRATEGY, key: gernas.retrieval_strategy, type: string, required: conditional, sensitivity: public, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-014, brief: Retrieval strategy (e.g. dense / sparse / hybrid), example: hybrid}

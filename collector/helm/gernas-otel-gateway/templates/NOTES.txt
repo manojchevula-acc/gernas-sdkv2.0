@@ -1,0 +1,21 @@
+GERNAS OTel gateway installed as {{ include "gernas-otel-gateway.fullname" . }} in {{ include "gernas-otel-gateway.namespace" . }}.
+
+Producers point at:
+
+  GERNAS_OTLP_ENDPOINT=http://{{ include "gernas-otel-gateway.fullname" . }}.{{ include "gernas-otel-gateway.namespace" . }}.svc.cluster.local:4317
+  GERNAS_OTLP_TRANSPORT=grpc        # or http + :4318
+
+Check it is healthy:
+
+  kubectl -n {{ include "gernas-otel-gateway.namespace" . }} get statefulset,pods
+  kubectl -n {{ include "gernas-otel-gateway.namespace" . }} port-forward sts/{{ include "gernas-otel-gateway.fullname" . }} 13133
+  curl -s localhost:13133/          # "Server available"
+
+Check ADX ingestion:
+
+  OTELTraces | where TraceAttributes["gernas.task_id"] == "<request id>" | count
+  otelcol_exporter_send_failed_spans{exporter="azuredataexplorer"} == 0
+
+If the pods are Pending, the usual cause is the node pool selector:
+  nodePool.labelKey/labelValue = {{ .Values.nodePool.labelKey }}={{ .Values.nodePool.labelValue }}
+or a missing toleration for a tainted pool.

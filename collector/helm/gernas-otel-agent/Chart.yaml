@@ -1,0 +1,18 @@
+apiVersion: v2
+name: gernas-otel-agent
+description: >-
+  GERNAS OpenTelemetry node agent for application AKS clusters: OTLP/HTTP in from
+  use-case pods on the node, one egress point per node to APIM. Installed once per
+  application cluster - not in the telemetry cluster, where the gateway runs.
+type: application
+version: 0.2.1
+appVersion: "0.161.0"
+keywords:
+  - opentelemetry
+  - collector
+  - agent
+  - gernas
+maintainers:
+  - name: GERNAS Telemetry
+annotations:
+  gernas.bankfab.com/owner: gernas-telemetry

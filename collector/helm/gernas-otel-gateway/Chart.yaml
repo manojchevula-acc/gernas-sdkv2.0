@@ -1,0 +1,19 @@
+apiVersion: v2
+name: gernas-otel-gateway
+description: >-
+  GERNAS OpenTelemetry gateway for AKS: OTLP in from use-case pods, fan-out to
+  Azure Data Explorer (traces, metrics, logs) and to FAB self-hosted Opik
+  (traces). Deployed by the infra team into gernas-telemetry-ns.
+type: application
+version: 0.2.0
+appVersion: "0.161.0"
+keywords:
+  - opentelemetry
+  - collector
+  - adx
+  - opik
+  - gernas
+maintainers:
+  - name: GERNAS Telemetry
+annotations:
+  gernas.bankfab.com/owner: gernas-telemetry

@@ -1,0 +1,51 @@
+# =====================================================================
+# OTel gateway NetworkPolicy.
+#
+# Ingress: OTLP only from namespaces labelled gernas.fab/telemetry-producer
+# = "true"; the collector's own metrics only from the monitoring namespace.
+# The health port is not listed on purpose -- kubelet probes originate from
+# the node, and some CNIs apply policy to that traffic.
+#
+# Egress is enumerated explicitly rather than left ungoverned: DNS, plus
+# 443 to the ADX private endpoint, Entra ID (workload-identity token
+# exchange) and the Opik gateway. If a destination is missing here the
+# collector silently stops exporting -- that failure mode is why this list
+# is explicit.
+# =====================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-gateway
+  namespace: gernas-telemetry-ns
+  labels:
+    app: otel-gateway
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+    gernas.bankfab.com/managed-by: telemetry
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-gateway
+      app.kubernetes.io/component: gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              gernas.fab/telemetry-producer: "true"
+      ports:
+        - {port: 4317, protocol: TCP}
+        - {port: 4318, protocol: TCP}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - {port: 8888, protocol: TCP}
+  egress:
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    # ADX (private endpoint), Entra ID token exchange, Opik gateway.
+    - ports:
+        - {port: 443, protocol: TCP}

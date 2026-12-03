@@ -1,0 +1,18 @@
+# UAT overlay.
+#
+# helm upgrade --install otel-gateway . -n gernas-telemetry-ns -f values-uat.yaml \
+#   --set adx.clusterUri=https://<uat-adx-cluster>.<region>.kusto.windows.net
+
+namespaceOverride: gernas-telemetry-ns
+
+adx:
+  # TODO(IT): supply the UAT cluster URI. The chart fails fast without it.
+  clusterUri: ""
+  database: gernas_telemetry_uat
+
+opik:
+  projectName: gernas-cluster-telemetry-uat
+
+sampling:
+  baselinePercent: 100
+  opikPercent: 100

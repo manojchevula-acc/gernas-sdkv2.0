@@ -1,0 +1,35 @@
+# Dev overlay.
+#
+# helm upgrade --install otel-gateway . -n gernas-telemetry-ns -f values-dev.yaml \
+#   --set adx.clusterUri=https://<dev-adx-cluster>.<region>.kusto.windows.net
+
+namespaceOverride: gernas-telemetry-ns
+
+adx:
+  clusterUri: "https://adxgernastelemetrydev.uaenorth.kusto.windows.net"
+  database: gernas_telemetry_dev
+
+# The secret IT created from Key Vault; the chart must not create its own.
+secret:
+  create: false
+
+opik:
+  existingSecret: otel-gateway-opik
+  workspace: gernas-telemetry
+  projectName: gernas-cluster-telemetry-dev
+  tls:
+    # Set true once fab-ca-bundle is confirmed to sign the Opik edge; it replaces
+    # insecure_skip_verify with ca_file.
+    useCaBundle: false
+    caBundle:
+      configMapName: fab-ca-bundle
+
+sampling:
+  baselinePercent: 100
+  opikPercent: 100
+
+# AURA has no PodMonitor CRD (Managed Prometheus is not enabled), so the object would
+# fail the install. Stated here as well as in values.yaml so it is visible in the file
+# IT renders.
+podMonitor:
+  enabled: false

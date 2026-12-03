@@ -1,0 +1,12 @@
+# Phase 1: agent -> gateway, in the same cluster. No APIM, no key.
+#
+# helm upgrade --install otel-agent . -n gernas-telemetry-ns \
+#   -f values-dev.yaml -f values-phase1-incluster.yaml
+#
+# The agent appends /v1/{traces|metrics|logs}, so the base route is the Service root.
+apim:
+  endpoint: "http://otel-gateway.gernas-telemetry-ns.svc.cluster.local:4318"
+  secretOptional: true
+
+podMonitor:
+  enabled: false

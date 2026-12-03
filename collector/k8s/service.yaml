@@ -1,0 +1,57 @@
+# =====================================================================
+# OTel gateway Services.
+#
+#   otel-gateway           ClusterIP -- the address producers use:
+#                          http://otel-gateway.gernas-telemetry-ns.svc.cluster.local:4317
+#                          (gRPC) or :4318 (OTLP/HTTP)
+#
+#   otel-gateway-headless  clusterIP: None -- required by the StatefulSet
+#                          (serviceName) and gives gRPC clients the pod
+#                          set for client-side load balancing. A normal
+#                          ClusterIP pins each long-lived gRPC channel to
+#                          one replica; the headless Service lets a
+#                          client spread connections.
+#
+# 13133 (health) is deliberately not published -- kubelet probes reach
+# the container port directly.
+# =====================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-gateway
+  namespace: gernas-telemetry-ns
+  labels:
+    app: otel-gateway
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+    gernas.bankfab.com/managed-by: telemetry
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc, protocol: TCP, appProtocol: grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http, protocol: TCP}
+    - {name: metrics, port: 8888, targetPort: metrics, protocol: TCP}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-gateway-headless
+  namespace: gernas-telemetry-ns
+  labels:
+    app: otel-gateway
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+    gernas.bankfab.com/managed-by: telemetry
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc, protocol: TCP, appProtocol: grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http, protocol: TCP}

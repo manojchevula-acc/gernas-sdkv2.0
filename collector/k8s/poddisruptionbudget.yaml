@@ -1,0 +1,19 @@
+# Three replicas, one per availability zone: keep two available during a
+# voluntary disruption (node drain, pool upgrade) so tail sampling and the
+# persistent queues are never reduced to a single pod.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: otel-gateway
+  namespace: gernas-telemetry-ns
+  labels:
+    app: otel-gateway
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+    gernas.bankfab.com/managed-by: telemetry
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-gateway
+      app.kubernetes.io/component: gateway

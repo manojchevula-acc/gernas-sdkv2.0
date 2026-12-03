@@ -1,0 +1,65 @@
+{{/*
+ClusterIP + headless Services.
+Producers use: http://{{ include "gernas-otel-gateway.fullname" . }}.<namespace>.svc.cluster.local:4317
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gernas-otel-gateway.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc, protocol: TCP, appProtocol: grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http, protocol: TCP}
+    - {name: metrics, port: 8888, targetPort: metrics, protocol: TCP}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}-headless
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "gernas-otel-gateway.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc, protocol: TCP, appProtocol: grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http, protocol: TCP}
+{{- if .Values.internalLoadBalancer.enabled }}
+---
+{{/*
+The internal load balancer in the architecture diagram: APIM terminates the caller's TLS
+and opens a new mTLS connection here, to 4318. Kept out of the ClusterIP Service so the
+in-cluster producer path never depends on an Azure load balancer.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}-edge
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+    {{- if .Values.internalLoadBalancer.privateIp }}
+    service.beta.kubernetes.io/azure-load-balancer-ipv4: {{ .Values.internalLoadBalancer.privateIp | quote }}
+    {{- end }}
+    {{- with .Values.internalLoadBalancer.sourceRanges }}
+    service.beta.kubernetes.io/azure-load-balancer-internal-source-ranges: {{ join "," . | quote }}
+    {{- end }}
+spec:
+  type: LoadBalancer
+  selector:
+    {{- include "gernas-otel-gateway.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: otlp-http-tls, port: 443, targetPort: otlp-http, protocol: TCP}
+{{- end }}

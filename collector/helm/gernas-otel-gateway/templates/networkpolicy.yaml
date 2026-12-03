@@ -1,0 +1,59 @@
+{{- if .Values.networkPolicy.enabled }}
+{{/*
+Ingress: OTLP only from namespaces labelled as GERNAS telemetry producers;
+self-metrics only from the monitoring namespace.
+Egress is enumerated rather than left ungoverned: DNS, plus 443 to the ADX
+private endpoint, Entra ID (token exchange) and the Opik gateway. A missing
+destination here silently stops exports.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gernas-otel-gateway.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{ .Values.networkPolicy.producerLabelKey }}: {{ .Values.networkPolicy.producerLabelValue | quote }}
+      ports:
+        - {port: 4317, protocol: TCP}
+        - {port: 4318, protocol: TCP}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - {port: 8888, protocol: TCP}
+    {{- with .Values.networkPolicy.agentNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+      ports:
+        - {port: 4317, protocol: TCP}
+        - {port: 4318, protocol: TCP}
+    {{- end }}
+  egress:
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- if .Values.networkPolicy.proxyEgress.enabled }}
+    # Corporate HTTPS proxy. Without it the policy drops 8080 and any export that
+    # is not in NO_PROXY fails as if the destination were down.
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.proxyEgress.cidr }}
+      ports:
+        - {port: {{ .Values.networkPolicy.proxyEgress.port }}, protocol: TCP}
+    {{- end }}
+    - ports:
+        - {port: 443, protocol: TCP}
+{{- end }}

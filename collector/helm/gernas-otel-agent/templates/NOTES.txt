@@ -1,0 +1,26 @@
+GERNAS OTel node agent installed as {{ include "gernas-otel-agent.fullname" . }} in {{ include "gernas-otel-agent.namespace" . }}.
+
+Producers on this cluster point at the agent on their own node:
+
+  GERNAS_OTLP_ENDPOINT=http://{{ include "gernas-otel-agent.fullname" . }}.{{ include "gernas-otel-agent.namespace" . }}.svc.cluster.local:4318
+  GERNAS_OTLP_TRANSPORT=http
+  OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+
+gRPC (4317) is not opened by the agent. A producer still on the default transport will
+fail to connect, so set GERNAS_OTLP_TRANSPORT=http before pointing it here.
+
+Check it is healthy and exporting:
+
+  kubectl -n {{ include "gernas-otel-agent.namespace" . }} get daemonset,pods -o wide
+  kubectl -n {{ include "gernas-otel-agent.namespace" . }} port-forward ds/{{ include "gernas-otel-agent.fullname" . }} 13133
+  curl -s localhost:13133/                       # "Server available"
+
+  # self-metrics: accepted per node, and anything stuck in the queue
+  kubectl -n {{ include "gernas-otel-agent.namespace" . }} port-forward ds/{{ include "gernas-otel-agent.fullname" . }} 8888
+  curl -s localhost:8888/metrics | grep -E 'receiver_accepted|enqueue_failed|queue_size'
+
+A node with no Ready agent is a node whose producers drop telemetry. If pods are Pending,
+check the tolerations and the node's taints before anything else.
+
+The queue lives at {{ .Values.queue.hostPath }} on the node. It survives an agent restart;
+it does NOT survive a node drain or replacement.

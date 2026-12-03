@@ -1,0 +1,6 @@
+# Non-production overlay. adx/opik are absent by design: the agent exports to APIM only.
+apim:
+  endpoint: "https://gernas-apimnpr-gateway.bankfab.com/otlp"
+
+podMonitor:
+  enabled: false

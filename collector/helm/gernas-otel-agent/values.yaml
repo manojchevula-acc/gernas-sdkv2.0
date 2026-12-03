@@ -1,0 +1,123 @@
+# Default values for gernas-otel-agent.
+#
+# ONE value must be supplied before the first install:
+#   apim.endpoint   the APIM OTLP route, e.g. https://<apim-host>/otlp
+#   apim.subscriptionKey (or the existing secret) - APIM rejects an unauthenticated caller.
+#
+# The collector configuration itself lives in files/agent-config.yaml and is deliberately
+# NOT value-driven: it carries the registry-generated PDPL blocks, which must be identical
+# to the gateway's. Tune batch/queue there, in one place, and re-run registry/generate.py.
+
+nameOverride: "otel-agent"
+namespaceOverride: ""
+
+image:
+  repository: nexus.bankfab.com:5000/otel/opentelemetry-collector-contrib
+  tag: "0.161.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: nexus-pull-secret
+
+serviceAccount:
+  name: sa-otel-agent
+  # Set only when the APIM edge moves from a subscription key to Entra ID tokens
+  # (workload identity federation, "agent -> APIM" in the architecture diagram).
+  # Empty keeps the ServiceAccount annotation off.
+  workloadIdentityClientId: ""
+  automountServiceAccountToken: false
+
+# Export queue. emptyDir with a hard size limit, not hostPath: a hostPath volume
+# cannot carry a sizeLimit in Kubernetes, and some AURA nodes have had disk pressure.
+# The agent is a forwarder; durable buffering is the gateway's job (3 x 8 Gi PVCs),
+# so losing a small in-flight buffer on an agent restart is the accepted trade.
+queue:
+  mountPath: /var/lib/otelcol
+  emptyDir:
+    sizeLimit: 1Gi
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Keeps the Go heap below the container limit so the collector GCs instead of being
+# OOM-killed. MUST stay below resources.limits.memory.
+gomemlimit: "200MiB"
+
+apim:
+  # REQUIRED. Base route only - the collector appends /v1/{traces|metrics|logs}.
+  endpoint: ""
+  # Sent as Ocp-Apim-Subscription-Key, the convention the rest of the GERNAS estate uses
+  # against APIM. Prefer an existing secret over a value here.
+  subscriptionKey: ""
+  existingSecret: ""
+  existingSecretKey: "APIM_SUBSCRIPTION_KEY"
+  # True = the agent starts even when the Secret is absent (phase 1: in-cluster,
+  # no key). Set false for phase 2 so a wrong secret name fails loudly instead of
+  # exporting with an empty key and collecting 401s.
+  secretOptional: true
+  # Entra ID scope for the token path; unused while subscriptionKey is in use.
+  scope: ""
+
+# No NO_PROXY override on purpose: the AKS proxy webhook already injects one that covers
+# .svc and .cluster.local, and a pod-level value would replace it rather than add to it.
+
+networkPolicy:
+  enabled: true
+  # IT labels producer namespaces with gernas.fab/telemetry-producer=true; the label is
+  # the gate, not this value.
+  producerLabelKey: gernas.fab/telemetry-producer
+  producerLabelValue: "true"
+  monitoringNamespace: monitoring
+  # Phase 1: the agent sends straight to the gateway on its Service port.
+  gatewayNamespace: "gernas-telemetry-ns"
+  otlpPort: 4318
+  # Egress to the corporate HTTPS proxy (HTTPS_PROXY=http://10.183.1.86:8080).
+  # Agents outside AURA reach APIM through it; in-cluster traffic bypasses it.
+  proxyEgress:
+    enabled: true
+    cidr: 10.183.1.86/32
+    port: 8080
+
+podMonitor:
+  # Managed Prometheus scrapes :8888. Requires the monitoring CRDs; off by default so the
+  # chart installs on a cluster without them.
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+priorityClass:
+  # The agent must not be evicted before the workloads whose telemetry it carries.
+  enabled: true
+  name: gernas-otel-agent
+  value: 1000000
+
+# FAB CA bundle, needed only where the agent calls APIM or the App Gateway over
+# HTTPS (clusters outside AURA). In-cluster phase 1 is plain HTTP to the gateway
+# Service, so this stays off.
+caBundle:
+  enabled: false
+  configMapName: ""
+  key: "ca.crt"
+  mountPath: /etc/otel-ca
+
+podAnnotations: {}
+podLabels: {}
+
+# Trust the FAB CA. The corporate proxy re-signs external hosts (login.microsoftonline.com,
+# for one) with a FAB-issued certificate, so the collector's default trust store rejects
+# them with x509 unknown authority and the Entra token call fails.
+#
+# SSL_CERT_DIR replaces Go's default search path rather than extending it, so anything the
+# collector reaches DIRECTLY over a public certificate - the ADX private endpoint, for
+# example - stops verifying. See docs: a combined bundle is the durable fix.
+caTrust:
+  enabled: true
+  configMapName: fab-ca-bundle
+  key: ca.crt
+  mountPath: /etc/fab-ca

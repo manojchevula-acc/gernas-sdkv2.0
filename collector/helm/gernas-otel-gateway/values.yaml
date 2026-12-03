@@ -1,0 +1,196 @@
+# Default values for gernas-otel-gateway.
+#
+# Only ONE value must be supplied by IT before the first install:
+#   adx.clusterUri
+# Everything else has a working default. See values-dev.yaml / values-uat.yaml.
+
+# Namespace the gateway runs in. Empty = the Helm release namespace; IT deploys
+# with `-n gernas-telemetry-ns`.
+namespaceOverride: ""
+
+# Workload name. Producers resolve:
+#   http://otel-gateway.<namespace>.svc.cluster.local:4317   (OTLP/gRPC)
+#   http://otel-gateway.<namespace>.svc.cluster.local:4318   (OTLP/HTTP)
+nameOverride: "otel-gateway"
+
+replicaCount: 3
+
+image:
+  repository: nexus.bankfab.com:5000/otel/opentelemetry-collector-contrib
+  tag: "0.161.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: nexus-pull-secret
+
+# Secret holding OPIK_API_KEY. create: false = use opik.existingSecret instead.
+secret:
+  create: true
+
+serviceAccount:
+  # Name is fixed: the federated credential subject must be
+  #   system:serviceaccount:gernas-telemetry-ns:sa-otel-gateway
+  name: sa-otel-gateway
+  # User-assigned managed identity AZ-AKS-GERNAS-NP-OTELGW-UMI
+  workloadIdentityClientId: "c7a7fb53-468a-4869-a8b7-d478aeb96871"
+  automountServiceAccountToken: false
+
+nodePool:
+  # AKS pool label. Confirm the key/value with IT before the first install.
+  labelKey: agentpool
+  labelValue: auranp256
+  # Set when IT confirms that auranp256 is tainted.
+  tolerations: []
+  # tolerations:
+  #   - key: dedicated
+  #     operator: Equal
+  #     value: telemetry
+  #     effect: NoSchedule
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Keeps the Go heap below the container limit so the collector GCs instead of
+# being OOM-killed.
+gomemlimit: "800MiB"
+
+persistence:
+  enabled: true
+  size: 8Gi
+  storageClassName: managed-csi-premium-zrs-retain
+  mountPath: /var/lib/otelcol
+
+adx:
+  # REQUIRED. Example: https://aznpgernteleadx.uaenorth.kusto.windows.net
+  clusterUri: ""
+  database: gernas_telemetry_dev
+  # Ingestion is queued: tables + mappings must exist before the first span
+  # arrives (collector/adx/create-tables.kql).
+  ingestionType: queued
+
+opik:
+  # FAB self-hosted Opik, OTLP/HTTP, traces only. A failing Opik pipeline does
+  # not affect ADX: they are separate pipelines with separate queues.
+  # opikentnpr-gw is the routed entry point. The old llmobservabilitynpr host
+  # resolved but never answered, so every export timed out after 30s and the
+  # batch was dropped.
+  endpoint: https://opikentnpr-gw.gernas.bankfab.com/opik/api/v1/private/otel
+  tracesEndpoint: https://opikentnpr-gw.gernas.bankfab.com/opik/api/v1/private/otel/v1/traces
+  # The FAB edge rejects an EMPTY Authorization header, so this must be
+  # non-empty even before the real key is issued.
+  apiKey: "x"
+  # Preferred: point at a Secret IT already owns (created from Key Vault) and set
+  # secret.create: false. existingSecretKey is the key inside that Secret.
+  existingSecret: ""
+  existingSecretKey: "OPIK_API_KEY"
+  # Outbound TLS to the Opik edge. OFF by default: the edge's corporate
+  # TLS-inspection chain is not in the container trust store, so the base config
+  # uses insecure_skip_verify. When true, a second --config file
+  # (files/opik-tls-overlay.yaml) replaces that with ca_file pointing at the FAB
+  # CA bundle ConfigMap.
+  tls:
+    useCaBundle: false
+    caBundle:
+      configMapName: ""
+      # Key inside the ConfigMap. It is always mounted as ca.crt.
+      key: "ca.crt"
+    mountPath: /etc/otel-ca
+  workspace: gernas-telemetry
+  projectName: gernas-cluster-telemetry-nonprod
+
+sampling:
+  # Keep at 100 until trace-ID routing exists (ADR 0008): with three replicas
+  # one trace's spans can reach different pods, and each pod decides on a
+  # partial trace.
+  baselinePercent: 100
+  opikPercent: 100
+  tailDecisionWait: 10s
+
+# The AKS proxy webhook (aks-webhook-admission-controller) injects HTTPS_PROXY and its own
+# NO_PROXY into every pod. A pod-level NO_PROXY REPLACES that value rather than extending
+# it, so this must be the cluster's FULL list - anything missing here is sent to the
+# corporate proxy. Copied verbatim from the list IT supplied (no_proxy_current.txt),
+# which already ends with the three ADX domains. Re-copy it whenever AURA's list changes.
+proxy:
+  noProxy: "aznpaurasb01.servicebus.windows.net,az-modeplat-evox-npr-uaen-openai.openai.azure.com,kubernetes.default.svc.cluster,kubernetes,az-aura-npr-uaen-logicapp.azurewebsites.net,.cluster,.svc.cluster.local.,127.0.0.1,.managedhsm.azure.net,azfuncauranp001.azurewebsites.net,auranpunawlsa.blob.core.windows.net,169.254.169.254,azfuncauranp001.scm.azurewebsites.net,fabsit.appiancloud.com,10.0.0.0/8,solace-agent-seaweedfs,fc-e379fd322b57-000.mongocluster.cosmos.azure.com,*.blob.core.windows.net,bankfab.com,172.27.0.0/19,aznpaurapgsql01.postgres.database.azure.com,kubernetes.default,aznpcsmdbaura02-uaenorth.documents.azure.com,172.0.0.0/8,kubernetes.default.svc,fc-e379fd322b57-000.ro.global.mongocluster.cosmos.azure.com,az-aura-npr-uaen-kv.vault.azure.net,az-aura-nonprod-uaen-aks-hhnqh0h0.privatelink.uaenorth.azmk8s.io,.svc.cluster,.svc.cluster.local,aznpaurauaendi.cognitiveservices.azure.com,10.43.90.0/23,172.27.32.0/20,168.63.129.16,aznpauramysql01.mysql.database.azure.com,.local,auranpunawlsa02.blob.core.windows.net,az-aura-npr-uaen-logicapp.scm.azurewebsites.net,auramiddleware.gernas.bankfab.com,aznpcsmdbaura02.documents.azure.com,vpce-0650d8a19f074c05f-ou1bkmi5-ap-south-1c.vpce-svc-0ab39875a55ba4fea.ap-south-1.vpce.amazonaws.com,aznpaurarediscache01.redis.cache.windows.net,localhost,fc-e379fd322b57-000.global.mongocluster.cosmos.azure.com,10.43.217.128/25,10.43.249.0/24,konnectivity,.svc,kubernetes.default.svc.cluster.local,az-evox-prd-uaen-openai.openai.azure.com,aznpauraaisrch.search.windows.net,.gernas.bankfab.com,auranpunawlsa03.blob.core.windows.net,.kusto.windows.net,.queue.core.windows.net,.table.core.windows.net"
+
+networkPolicy:
+  enabled: true
+  # Namespaces allowed to send OTLP. IT labels producer namespaces with
+  # gernas.fab/telemetry-producer=true; the label is the gate, not this value.
+  producerLabelKey: gernas.fab/telemetry-producer
+  producerLabelValue: "true"
+  monitoringNamespace: monitoring
+  # Phase 1 only: the agent runs in-cluster. Empty = only the producer label
+  # admits traffic.
+  agentNamespace: ""
+  # Egress to the corporate HTTPS proxy (HTTPS_PROXY=http://10.183.1.86:8080).
+  # The Opik edge is not in NO_PROXY, so the collector reaches it through the
+  # proxy. Without this rule the policy drops 8080 and the export fails with a
+  # connection error that looks like Opik being down.
+  proxyEgress:
+    enabled: true
+    cidr: 10.183.1.86/32
+    port: 8080
+
+# TLS edge. OFF by default: the in-cluster producer path is plaintext OTLP, and turning
+# this on changes the receiver that APIM talks to. When enabled, the collector merges
+# files/tls-overlay.yaml (second --config) and mounts the certificate from Key Vault.
+# NOT VALIDATED in this repo - see docs/operations/apim-otlp-edge.md.
+tls:
+  enabled: false
+  mountPath: /etc/otel-tls
+
+keyVault:
+  # Requires the Azure Key Vault provider for Secrets Store CSI driver on the cluster.
+  enabled: false
+  vaultName: ""
+  tenantId: ""
+  # Secret names inside the vault - supply them, do not guess. The certificate and its
+  # key must be stored as PEM (the collector reads cert_file / key_file as PEM, not PFX).
+  certSecretName: ""
+  keySecretName: ""
+  caSecretName: ""
+  secretProviderClass: ""
+
+internalLoadBalancer:
+  # The "internal load balancer 443 -> 4318" box in the architecture diagram. It only
+  # exists when APIM is the caller.
+  enabled: false
+  privateIp: ""
+  # Optional: restrict the source to the APIM subnet.
+  sourceRanges: []
+
+podMonitor:
+  # Managed Prometheus scrapes :8888 (collector self-metrics only).
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# Spread one replica per zone where three zones exist.
+topologySpread:
+  zoneKey: topology.kubernetes.io/zone
+  zoneWhenUnsatisfiable: DoNotSchedule
+  hostWhenUnsatisfiable: ScheduleAnyway
+
+# Trust the FAB CA. The corporate proxy re-signs external hosts (login.microsoftonline.com,
+# for one) with a FAB-issued certificate, so the collector's default trust store rejects
+# them with x509 unknown authority and the Entra token call fails.
+#
+# SSL_CERT_DIR replaces Go's default search path rather than extending it, so anything the
+# collector reaches DIRECTLY over a public certificate - the ADX private endpoint, for
+# example - stops verifying. See docs: a combined bundle is the durable fix.
+caTrust:
+  enabled: true
+  configMapName: fab-ca-bundle
+  key: ca.crt
+  mountPath: /etc/fab-ca

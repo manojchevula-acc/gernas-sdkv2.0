@@ -1,0 +1,192 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "gernas-otel-gateway.fullname" . }}-headless
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "gernas-otel-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gernas-otel-gateway.labels" . | nindent 8 }}
+        # spec.selector is a strict subset of the pod labels; without this the API
+        # server rejects the object: "selector does not match template labels".
+        {{- include "gernas-otel-gateway.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        azure.workload.identity/use: "true"
+      annotations:
+        # Rolls the pods when the collector config changes: the collector reads
+        # its config once at startup.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001          # required to write the queue to the PVC
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.nodePool.labelValue }}
+      nodeSelector:
+        {{ .Values.nodePool.labelKey }}: {{ .Values.nodePool.labelValue | quote }}
+      {{- end }}
+      {{- with .Values.nodePool.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ .Values.topologySpread.zoneKey }}
+          whenUnsatisfiable: {{ .Values.topologySpread.zoneWhenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "gernas-otel-gateway.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.topologySpread.hostWhenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "gernas-otel-gateway.selectorLabels" . | nindent 14 }}
+      containers:
+        - name: otel-collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--config=/etc/otel/otel-collector-config.yaml"
+            {{- if .Values.tls.enabled }}
+            - "--config=/etc/otel/tls-overlay.yaml"
+            {{- end }}
+            {{- if .Values.opik.tls.useCaBundle }}
+            - "--config=/etc/otel/opik-tls-overlay.yaml"
+            {{- end }}
+          ports:
+            - {name: otlp-grpc, containerPort: 4317, protocol: TCP}
+            - {name: otlp-http, containerPort: 4318, protocol: TCP}
+            - {name: health, containerPort: 13133, protocol: TCP}
+            - {name: metrics, containerPort: 8888, protocol: TCP}
+          env:
+            - name: GERNAS_COLLECTOR_BIND
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: GOMEMLIMIT
+              value: {{ .Values.gomemlimit | quote }}
+            {{- if .Values.caTrust.enabled }}
+            - name: SSL_CERT_DIR
+              value: {{ .Values.caTrust.mountPath | quote }}
+            {{- end }}
+            {{- with .Values.proxy.noProxy }}
+            - name: NO_PROXY
+              value: {{ . | quote }}
+            - name: no_proxy
+              value: {{ . | quote }}
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "gernas-otel-gateway.fullname" . }}-env
+            - secretRef:
+                name: {{ include "gernas-otel-gateway.opikSecretName" . }}
+          readinessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: collector-config
+              mountPath: /etc/otel
+              readOnly: true
+            - name: queue
+              mountPath: {{ .Values.persistence.mountPath }}
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: {{ .Values.tls.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.opik.tls.useCaBundle }}
+            - name: opik-ca
+              mountPath: {{ .Values.opik.tls.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.caTrust.enabled }}
+            - name: fab-ca
+              mountPath: {{ .Values.caTrust.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if .Values.caTrust.enabled }}
+        - name: fab-ca
+          configMap:
+            name: {{ .Values.caTrust.configMapName }}
+            items:
+              - key: {{ .Values.caTrust.key }}
+                path: fab-ca.crt
+        {{- end }}
+        - name: collector-config
+          configMap:
+            name: {{ include "gernas-otel-gateway.fullname" . }}-config
+        {{- if not .Values.persistence.enabled }}
+        - name: queue
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ required "keyVault.secretProviderClass is required when tls.enabled" .Values.keyVault.secretProviderClass | quote }}
+        {{- end }}
+        {{- if .Values.opik.tls.useCaBundle }}
+        - name: opik-ca
+          configMap:
+            name: {{ required "opik.tls.caBundle.configMapName is required when opik.tls.useCaBundle" .Values.opik.tls.caBundle.configMapName }}
+            items:
+              - key: {{ .Values.opik.tls.caBundle.key }}
+                path: ca.crt
+        {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: queue
+        labels:
+          {{- include "gernas-otel-gateway.labels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.persistence.storageClassName }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

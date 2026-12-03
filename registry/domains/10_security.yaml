@@ -1,0 +1,8 @@
+domain: security
+blueprint: true
+owner: CISO
+brief: Policy / guardrail decisions. A deny is expected behaviour and keeps status OK.
+fields:
+  - {name: POLICY_ID, key: gernas.policy_id, type: string, required: always, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-015, brief: Policy or guardrail id, example: input_screen}
+  - {name: POLICY_DECISION, key: gernas.policy_decision, type: string, required: always, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-015, enum: [allow, deny, warn, escalate], brief: Decision taken, example: allow}
+  - {name: RISK_CLASSIFICATION, key: gernas.risk_classification, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-015, brief: Risk class assigned by the policy, example: prompt_injection}

@@ -1,0 +1,26 @@
+{{- if .Values.podMonitor.enabled }}
+{{/*
+Collector self-metrics only. Managed Prometheus scrapes :8888, where
+otelcol_exporter_enqueue_failed_spans, otelcol_exporter_send_failed_spans and the queue
+size are exposed. No application telemetry passes through this endpoint.
+*/}}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+    {{- with .Values.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "gernas-otel-gateway.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.podMonitor.interval }}
+      scrapeTimeout: {{ .Values.podMonitor.scrapeTimeout }}
+{{- end }}

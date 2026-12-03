@@ -1,0 +1,42 @@
+{{/*
+Two ConfigMaps:
+  <fullname>-config  the collector config, taken verbatim from files/collector-config.yaml
+                     (the same file `otelcol-contrib validate` checks; kept in step by
+                     collector/scripts/sync-chart-config.py and asserted by a test)
+  <fullname>-env     non-secret per-environment settings, consumed via envFrom
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}-config
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+data:
+  otel-collector-config.yaml: |-
+{{ .Files.Get "files/collector-config.yaml" | indent 4 }}
+  # Second --config, merged only when tls.enabled. Always present so the file exists
+  # whether or not the TLS edge is switched on.
+  tls-overlay.yaml: |-
+{{ .Files.Get "files/tls-overlay.yaml" | indent 4 }}
+  # Second --config, merged only when opik.tls.useCaBundle.
+  opik-tls-overlay.yaml: |-
+{{ .Files.Get "files/opik-tls-overlay.yaml" | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gernas-otel-gateway.fullname" . }}-env
+  namespace: {{ include "gernas-otel-gateway.namespace" . }}
+  labels:
+    {{- include "gernas-otel-gateway.labels" . | nindent 4 }}
+data:
+  ADX_CLUSTER_URI: {{ required "adx.clusterUri is required — supply the Dev/UAT ADX cluster URI (https://<cluster>.<region>.kusto.windows.net)" .Values.adx.clusterUri | quote }}
+  ADX_DATABASE: {{ .Values.adx.database | quote }}
+  OPIK_OTLP_ENDPOINT: {{ .Values.opik.endpoint | quote }}
+  OPIK_OTLP_TRACES_ENDPOINT: {{ .Values.opik.tracesEndpoint | quote }}
+  OPIK_WORKSPACE: {{ .Values.opik.workspace | quote }}
+  OPIK_PROJECT_NAME: {{ .Values.opik.projectName | quote }}
+  GERNAS_BASELINE_SAMPLE_PERCENT: {{ .Values.sampling.baselinePercent | quote }}
+  GERNAS_OPIK_SAMPLE_PERCENT: {{ .Values.sampling.opikPercent | quote }}
+  GERNAS_TAIL_DECISION_WAIT: {{ .Values.sampling.tailDecisionWait | quote }}

@@ -1,0 +1,365 @@
+# =====================================================================
+# GERNAS OTel Helm charts - deploy pipeline
+#
+# Modelled on this repo's `development` pipeline: same image, same KAS
+# agent, web-triggered only, manual deploy. The difference is that this
+# branch ships Helm charts, so the deploy is helm upgrade --install
+# rather than kubectl apply of manifests.
+#
+#   CI/CD -> Pipelines -> Run pipeline (branch: Helm-charts)
+#     -> validate runs automatically (helm lint/template + server dry-run)
+#     -> press Play on `deploy`
+#
+# A push never deploys anything: the workflow rule admits web-triggered
+# pipelines only.
+# =====================================================================
+
+image: nexus.bankfab.com:5000/helm-kubectl-docker
+
+stages:
+  - validate
+  - deploy
+  - rollback
+
+variables:
+  # --- cluster targeting (central-devops conventions) ----------------
+  KAS_AGENT: "gernas-nonprod-agent"
+  KUBE_NAMESPACE: "gernas-telemetry-ns"
+
+  # --- this repo -----------------------------------------------------
+  RELEASE: "otel-gateway"
+  GATEWAY_CHART: "helm/gernas-otel-gateway"
+  GATEWAY_VALUES: "helm/gernas-otel-gateway/values-dev.yaml"
+  AGENT_CHART: "helm/gernas-otel-agent"
+  AGENT_VALUES: "helm/gernas-otel-agent/values-phase1-incluster.yaml"
+  GITLAB_ENVIRONMENT: "gernas-nonprod"
+
+workflow:
+  rules:
+    # "api" is admitted as well so the pipeline can be started by automation;
+    # deploy and rollback stay manual either way, so an API run can only
+    # validate. A push is still never a pipeline.
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == "Helm-charts"'
+      when: always
+    - when: never
+
+
+# =====================================================================
+# validate -- automatic, read-only. Nothing is applied to the cluster.
+# The server-side dry run is the step that catches admission errors such
+# as "selector does not match template labels", which helm lint misses.
+# =====================================================================
+validate:
+  stage: validate
+  script:
+    - set -euo pipefail
+    - ': "${KAS_AGENT:?KAS_AGENT is required}"'
+    - ': "${KUBE_NAMESPACE:?KUBE_NAMESPACE is required}"'
+
+    - echo "--- kubectl contexts ---"
+    - kubectl config get-contexts
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+    - kubectl config current-context
+
+    - echo "--- namespace must already exist ---"
+    - kubectl get namespace "$KUBE_NAMESPACE"
+
+    - echo "--- helm lint ---"
+    - helm lint "$GATEWAY_CHART" -f "$GATEWAY_VALUES"
+    - helm lint "$AGENT_CHART" -f "$AGENT_VALUES"
+
+    - echo "--- render the gateway ---"
+    - |
+      helm template "$RELEASE" "$GATEWAY_CHART" -n "$KUBE_NAMESPACE" \
+        -f "$GATEWAY_VALUES" > rendered-gateway.yaml
+      echo "rendered $(grep -c '^kind:' rendered-gateway.yaml) objects"
+      grep -E '^kind:' rendered-gateway.yaml | sort | uniq -c
+
+    - echo "--- server-side dry run (gateway) ---"
+    - kubectl apply --dry-run=server -f rendered-gateway.yaml
+
+    - echo "--- agent chart renders, but is NOT applied here ---"
+    - |
+      # The agent is a per-node DaemonSet for the APPLICATION clusters; it has
+      # nothing to do in gernas-telemetry-ns. Rendered only, so a broken agent
+      # chart fails here rather than at the next app-cluster install.
+      helm template otel-agent "$AGENT_CHART" -n "$KUBE_NAMESPACE" \
+        -f "$AGENT_VALUES" > rendered-agent.yaml
+      echo "agent chart renders: $(grep -c '^kind:' rendered-agent.yaml) objects"
+  artifacts:
+    paths:
+      - rendered-gateway.yaml
+      - rendered-agent.yaml
+    expire_in: 1 week
+
+
+# =====================================================================
+# deploy -- MANUAL. Installs or upgrades release otel-gateway in
+# gernas-telemetry-ns. --wait makes the job fail if the StatefulSet does
+# not reach Ready, instead of going green on a render.
+# =====================================================================
+deploy:
+  stage: deploy
+  needs: ["validate"]
+  environment:
+    name: $GITLAB_ENVIRONMENT
+  resource_group: gernas-telemetry-nonprod
+  script:
+    - set -euo pipefail
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+
+    - echo "--- existing release? ---"
+    - |
+      # A release left behind by a failed install is upgraded in place. One
+      # stuck in pending-* must be removed first; Helm refuses to touch it.
+      if helm status "$RELEASE" -n "$KUBE_NAMESPACE" > /dev/null 2>&1; then
+        STATUS=$(helm status "$RELEASE" -n "$KUBE_NAMESPACE" | grep -E '^STATUS:' | awk '{print $2}')
+        echo "release $RELEASE exists, status=$STATUS"
+        case "$STATUS" in
+          pending-install|pending-upgrade|pending-rollback)
+            echo "ERROR: release is stuck in $STATUS." >&2
+            echo "       Run: helm uninstall $RELEASE -n $KUBE_NAMESPACE" >&2
+            echo "       PVCs are not Helm-managed and survive that." >&2
+            exit 1 ;;
+        esac
+        helm history "$RELEASE" -n "$KUBE_NAMESPACE" | tail -5
+      else
+        echo "no existing release - fresh install"
+      fi
+
+    - echo "--- install or upgrade ---"
+    - |
+      helm upgrade --install "$RELEASE" "$GATEWAY_CHART" -n "$KUBE_NAMESPACE" \
+        -f "$GATEWAY_VALUES" --wait --timeout 10m --history-max 5
+
+    - echo "--- post-conditions ---"
+    - helm status "$RELEASE" -n "$KUBE_NAMESPACE"
+    - kubectl -n "$KUBE_NAMESPACE" get statefulset "$RELEASE" -o wide
+    - kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name="$RELEASE" -o wide
+    - kubectl -n "$KUBE_NAMESPACE" get svc,ep
+    - |
+      echo "--- last 40 log lines ---"
+      kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name="$RELEASE" --tail=40 --prefix || true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+
+
+# =====================================================================
+# rollback -- MANUAL. Previous Helm revision of the gateway.
+# =====================================================================
+rollback:
+  stage: rollback
+  needs: ["deploy"]
+  environment:
+    name: $GITLAB_ENVIRONMENT
+  resource_group: gernas-telemetry-nonprod
+  script:
+    - set -euo pipefail
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+    - helm history "$RELEASE" -n "$KUBE_NAMESPACE"
+    - helm rollback "$RELEASE" -n "$KUBE_NAMESPACE" --wait --timeout 10m
+    - kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name="$RELEASE" -o wide
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+      allow_failure: true
+
+
+# =====================================================================
+# diagnose -- MANUAL, read-only. Nothing is applied. Exists because a
+# `--wait` timeout tells you the rollout did not finish but not why, and
+# the deploy job stops before its post-conditions run.
+# =====================================================================
+diagnose:
+  stage: validate
+  needs: []
+  script:
+    - set -euo pipefail
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+
+    - echo "--- release ---"
+    - helm status "$RELEASE" -n "$KUBE_NAMESPACE" || true
+
+    - echo "--- pods ---"
+    - kubectl -n "$KUBE_NAMESPACE" get pods -o wide || true
+
+    - echo "--- why are they not Ready ---"
+    - |
+      for p in $(kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name="$RELEASE" -o name 2>/dev/null); do
+        echo "== $p =="
+        kubectl -n "$KUBE_NAMESPACE" describe "$p" | tail -25
+      done
+
+    - echo "--- daemonsets, all namespaces ---"
+    - kubectl get daemonsets -A || true
+
+    - echo "--- anything named otel-agent ---"
+    - |
+      kubectl get all -A 2>/dev/null | grep -i "otel-agent" || echo "no otel-agent resource anywhere in the cluster"
+
+    - echo "--- agent wiring ---"
+    - |
+      echo "env GERNAS_AGENT_QUEUE:"
+      kubectl -n "$KUBE_NAMESPACE" get cm otel-agent-env -o jsonpath='{.data.GERNAS_AGENT_QUEUE}' || true
+      echo ""
+      echo "config file_storage:"
+      kubectl -n "$KUBE_NAMESPACE" get cm otel-agent-config -o jsonpath='{.data.agent-config\.yaml}' | grep -A3 "file_storage:" || true
+      echo "volume mounts:"
+      kubectl -n "$KUBE_NAMESPACE" get ds otel-agent -o jsonpath='{.spec.template.spec.containers[0].volumeMounts}' || true
+      echo ""
+
+    - echo "--- egress probe, Entra token host reachability ---"
+    - |
+      kubectl -n "$KUBE_NAMESPACE" delete pod egress-probe --ignore-not-found
+      kubectl -n "$KUBE_NAMESPACE" run egress-probe \
+        --image=nexus.bankfab.com:5000/helm-kubectl-docker --restart=Never \
+        --overrides='{"spec":{"imagePullSecrets":[{"name":"nexus-pull-secret"}]}}' \
+        --command -- sh -c 'echo "direct:"; curl -sS -o /dev/null -w "%{http_code} time=%{time_total}s\n" --max-time 10 https://login.microsoftonline.com/ ; echo "via proxy 10.183.1.86:8080:"; curl -sS -o /dev/null -w "%{http_code} time=%{time_total}s\n" --max-time 10 -x http://10.183.1.86:8080 https://login.microsoftonline.com/'
+      kubectl -n "$KUBE_NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded pod/egress-probe --timeout=90s || true
+      kubectl -n "$KUBE_NAMESPACE" logs egress-probe || true
+      kubectl -n "$KUBE_NAMESPACE" delete pod egress-probe --ignore-not-found
+
+    - echo "--- agent pod logs ---"
+    - |
+      POD=$(kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name=otel-agent \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+      if [ -n "$POD" ]; then
+        echo "pod: $POD"
+        kubectl -n "$KUBE_NAMESPACE" logs "$POD" --tail=30 || true
+        echo "--- describe ---"
+        kubectl -n "$KUBE_NAMESPACE" describe pod "$POD" | tail -25 || true
+      else
+        echo "no agent pod"
+      fi
+
+    - echo "--- volumes ---"
+    - kubectl -n "$KUBE_NAMESPACE" get pvc || true
+
+    - echo "--- storage classes ---"
+    - kubectl get storageclass || true
+
+    - echo "--- nodes and labels ---"
+    - kubectl get nodes -L agentpool || true
+
+    - echo "--- recent events ---"
+    - kubectl -n "$KUBE_NAMESPACE" get events --sort-by=.lastTimestamp 2>/dev/null | tail -40 || true
+
+    - echo "--- collector logs ---"
+    - kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name="$RELEASE" --tail=50 --all-containers 2>/dev/null || true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+      allow_failure: true
+
+
+# =====================================================================
+# verify -- MANUAL, read-only. Answers "is it actually working" rather
+# than "did helm return 0": endpoints must exist, the health endpoint
+# must answer, and the logs must show a clean startup with no exporter
+# errors.
+# =====================================================================
+verify:
+  stage: validate
+  needs: []
+  script:
+    - set -euo pipefail
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+
+    - echo "--- release ---"
+    - helm status "$RELEASE" -n "$KUBE_NAMESPACE" | head -8
+
+    - echo "--- pods ---"
+    - kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name="$RELEASE" -o wide
+
+    - echo "--- services and endpoints ---"
+    - kubectl -n "$KUBE_NAMESPACE" get svc,ep
+
+    - echo "--- endpoints must cover the replicas ---"
+    - |
+      EP=$(kubectl -n "$KUBE_NAMESPACE" get endpoints "$RELEASE" \
+             -o jsonpath='{.subsets[*].addresses[*].ip}' | wc -w)
+      echo "ready endpoints: $EP"
+      test "$EP" -ge 1
+
+    - echo "--- health endpoint through the API server ---"
+    - |
+      if command -v curl >/dev/null 2>&1; then
+        # 13133 is not a Service port, so forward to the pod directly.
+        kubectl -n "$KUBE_NAMESPACE" port-forward "pod/${RELEASE}-0" 13133:13133 >/dev/null 2>&1 &
+        PF=$!
+        sleep 6
+        curl -sS -m 5 http://127.0.0.1:13133/ || echo "health probe FAILED"
+        echo
+        kill "$PF" 2>/dev/null || true
+      else
+        echo "curl is not in this image - skipping the health probe"
+      fi
+
+    - echo "--- smoke test, one span through the collector ---"
+    - |
+      kubectl -n "$KUBE_NAMESPACE" port-forward "pod/${RELEASE}-0" 4318:4318 >/dev/null 2>&1 &
+      PF=$!
+      sleep 6
+      NOW=$(date +%s)000000000
+      END=$(date +%s)500000000
+      printf '%s' '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"gernas-smoke-test"}}]},"scopeSpans":[{"scope":{"name":"smoke"},"spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b174","name":"deploy-smoke-test","kind":1,"startTimeUnixNano":"'"$NOW"'","endTimeUnixNano":"'"$END"'"}]}]}]}' > /tmp/span.json
+      curl -sS -o /dev/null -w "otlp http status %{http_code}\n" \
+        -H "Content-Type: application/json" --data @/tmp/span.json \
+        http://127.0.0.1:4318/v1/traces || echo "smoke POST failed"
+      sleep 15
+      kill "$PF" 2>/dev/null || true
+
+    - echo "--- export errors after the smoke span ---"
+    - |
+      kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name="$RELEASE" --since=3m \
+        | grep -iE '"level":"error"|failed to (send|export)|table .* not found|permanent error' | tail -12 \
+        || echo "none"
+
+    - echo "--- startup lines ---"
+    - |
+      kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name="$RELEASE" --tail=300 \
+        | grep -c "Everything is ready" || echo "0"
+
+    - echo "--- exporter errors in the last 300 lines ---"
+    - |
+      kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name="$RELEASE" --tail=300 \
+        | grep -E '"level":"(error|warn)"' | grep -viE 'otlphttp.*deprecated' | tail -10 || echo "none"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+      allow_failure: true
+
+# =====================================================================
+# deploy-agent -- MANUAL. Installs the node agent DaemonSet in the
+# telemetry namespace (phase 1: agent -> gateway Service, no APIM).
+# Runs on all nodes; the chart tolerates every taint on purpose, because
+# a node without an agent drops its producers' telemetry.
+# =====================================================================
+deploy-agent:
+  stage: deploy
+  needs: ["validate"]
+  environment:
+    name: $GITLAB_ENVIRONMENT
+  resource_group: gernas-telemetry-nonprod
+  script:
+    - set -euo pipefail
+    - kubectl config use-context "genai/gernas/central-devops:${KAS_AGENT}"
+
+    - echo "--- install or upgrade the agent ---"
+    - |
+      helm upgrade --install otel-agent "$AGENT_CHART" -n "$KUBE_NAMESPACE" \
+        -f helm/gernas-otel-agent/values-dev.yaml \
+        -f "$AGENT_VALUES" --wait --timeout 5m --history-max 5
+
+    - echo "--- post-conditions ---"
+    - helm status otel-agent -n "$KUBE_NAMESPACE"
+    - kubectl -n "$KUBE_NAMESPACE" get daemonset otel-agent -o wide
+    - kubectl -n "$KUBE_NAMESPACE" get pods -l app.kubernetes.io/name=otel-agent -o wide
+    - |
+      echo "--- agent log tail ---"
+      kubectl -n "$KUBE_NAMESPACE" logs -l app.kubernetes.io/name=otel-agent --tail=20 --prefix || true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+

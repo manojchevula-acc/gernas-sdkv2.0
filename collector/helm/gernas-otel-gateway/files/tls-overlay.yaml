@@ -1,0 +1,22 @@
+# MERGED ON TOP of otel-collector-config.yaml when tls.enabled=true (second --config flag).
+#
+# Only the HTTP receiver changes: 4318 terminates TLS with the Key Vault certificate and
+# requires a client certificate issued by the FAB CA, because APIM is the only caller that
+# reaches it from outside the cluster. The gRPC receiver is untouched - it stays plaintext
+# and cluster-internal, for producers that still speak gRPC.
+#
+# The collector merges maps and replaces lists, so adding `tls:` under the existing
+# `protocols.http` map does not disturb the rest of the configuration.
+#
+# NOT VALIDATED: the build environment cannot pull the collector image (the Nexus registry
+# answers 401 without the cluster pull secret). Whoever enables this must run
+#   otelcol-contrib validate --config otel-collector-config.yaml --config tls-overlay.yaml
+# before the first rollout. See docs/operations/apim-otlp-edge.md.
+receivers:
+  otlp:
+    protocols:
+      http:
+        tls:
+          cert_file: /etc/otel-tls/tls.crt
+          key_file: /etc/otel-tls/tls.key
+          client_ca_file: /etc/otel-tls/ca.crt

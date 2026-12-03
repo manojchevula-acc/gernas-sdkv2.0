@@ -1,0 +1,10 @@
+domain: infrastructure
+blueprint: true
+owner: Platform SRE
+brief: Where the signal was produced. Emitted as resource attributes once per process.
+fields:
+  - {name: CLUSTER, key: gernas.cluster, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-016, brief: Cluster name, example: aks-gernas-dev}
+  - {name: NAMESPACE, key: gernas.namespace, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-016, brief: Kubernetes namespace, example: agents}
+  - {name: POD, key: gernas.pod, type: string, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-016, brief: Pod name (derived from HOSTNAME inside Kubernetes), example: price-assist-5d9}
+  - {name: REGION, key: gernas.region, type: string, required: conditional, sensitivity: public, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-016, brief: Cloud region, example: uaenorth}
+  - {name: ENVIRONMENT, key: gernas.environment, type: string, required: always, sensitivity: public, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-016, brief: Deployment environment, example: dev}

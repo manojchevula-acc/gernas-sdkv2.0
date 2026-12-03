@@ -1,0 +1,647 @@
+{
+  "public_api": [
+    "Ctx",
+    "DROP",
+    "GernasConfig",
+    "GernasConfigError",
+    "GernasHandle",
+    "Metric",
+    "SpanName",
+    "__version__",
+    "annotate",
+    "attach_headers",
+    "complete_hitl",
+    "configure",
+    "correlation",
+    "extract_context",
+    "failed_on_http_status",
+    "failed_when",
+    "gernas_task",
+    "init_gernas",
+    "inject_context",
+    "mark_fallback",
+    "patch_llm_clients",
+    "record_evaluation",
+    "record_retry",
+    "request_context",
+    "runtime",
+    "set_redaction_hook",
+    "set_termination_reason",
+    "start_hitl",
+    "trace",
+    "trace_agent",
+    "trace_content_safety",
+    "trace_delegation",
+    "trace_document",
+    "trace_embedding",
+    "trace_guardrail",
+    "trace_hitl",
+    "trace_llm",
+    "trace_memory",
+    "trace_planning",
+    "trace_request_context",
+    "trace_retrieval",
+    "trace_step",
+    "trace_tool",
+    "trace_use_case",
+    "track_agent_framework",
+    "track_langchain",
+    "track_langgraph",
+    "wrap_in_context"
+  ],
+  "span_names": [
+    "agent.delegate",
+    "agent.plan",
+    "agent.run",
+    "agent.step",
+    "content_safety.check",
+    "document.process",
+    "embedding.create",
+    "evaluation.score",
+    "guardrail.check",
+    "hitl.approval",
+    "llm.call",
+    "memory.access",
+    "retrieval.search",
+    "tool.call",
+    "use_case.request",
+    "{method} {route}"
+  ],
+  "attributes": {
+    "gernas.agent_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.agent_name": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.agent_run_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.agent_type": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.agent_version": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.api_operation": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.application_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.attempt_number": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.authorization_decision": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.batch_size": {
+      "type": "int",
+      "required": "always"
+    },
+    "gernas.business_domain": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.business_outcome": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.channel": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.child_agent_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.chunk_count": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.cluster": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.compute_units": {
+      "type": "double",
+      "required": "conditional"
+    },
+    "gernas.content_blocked": {
+      "type": "boolean",
+      "required": "always"
+    },
+    "gernas.delegation_path": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.department": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.dependency": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.deployment_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.document_status": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.document_type": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.document_version": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.empty_result": {
+      "type": "boolean",
+      "required": "always"
+    },
+    "gernas.environment": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.error_category": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.estimated_cost": {
+      "type": "double",
+      "required": "conditional"
+    },
+    "gernas.evaluation_metric": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.evaluation_passed": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.evaluation_score": {
+      "type": "double",
+      "required": "always"
+    },
+    "gernas.evaluator": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.execution_status": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.fallback_used": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.framework": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.hitl_action": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.hitl_approver_role": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.hitl_outcome": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.hitl_ticket_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.index_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.knowledge_domain": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.loop_detected": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.loop_repeat_count": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.max_step_violation": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.memory_hit": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.memory_operation": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.memory_size_bytes": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.memory_stale": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.model_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.model_version": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.namespace": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.operation": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.parent_agent_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.parent_run_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.plan_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.plan_step_count": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.pod": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.policy_decision": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.policy_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.policy_triggered": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.principal_type": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.prompt_template_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.prompt_version": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.provider": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.query_rewritten": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.ranking_score": {
+      "type": "double",
+      "required": "conditional"
+    },
+    "gernas.redaction_applied": {
+      "type": "boolean",
+      "required": "conditional"
+    },
+    "gernas.region": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.request_size_bytes": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.request_type": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.response_size_bytes": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.result_count": {
+      "type": "int",
+      "required": "always"
+    },
+    "gernas.retrieval_strategy": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.retry_count": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.risk_classification": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.risk_level": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.safety_category": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.sdk_version": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.session_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.source_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.step_count": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.step_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.step_type": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.stop_reason": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.task_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.tenant": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.termination_reason": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.token_cached": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.token_input": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.token_output": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.token_type": {
+      "type": "string",
+      "required": "never"
+    },
+    "gernas.tokenized_user_id": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.tokens_per_second": {
+      "type": "double",
+      "required": "conditional"
+    },
+    "gernas.tool_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.tool_type": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.tool_version": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "gernas.top_k": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "gernas.ttft_ms": {
+      "type": "double",
+      "required": "conditional"
+    },
+    "gernas.use_case_id": {
+      "type": "string",
+      "required": "always"
+    },
+    "gernas.user_id": {
+      "type": "string",
+      "required": "never"
+    },
+    "http.request.method": {
+      "type": "string",
+      "required": "conditional"
+    },
+    "http.response.status_code": {
+      "type": "int",
+      "required": "conditional"
+    },
+    "http.route": {
+      "type": "string",
+      "required": "conditional"
+    }
+  },
+  "required_by_span": {
+    "agent.delegate": [
+      "gernas.child_agent_id",
+      "gernas.delegation_path",
+      "gernas.parent_agent_id"
+    ],
+    "agent.plan": [
+      "gernas.attempt_number",
+      "gernas.plan_id"
+    ],
+    "agent.run": [
+      "gernas.agent_id",
+      "gernas.agent_name",
+      "gernas.agent_run_id",
+      "gernas.agent_type",
+      "gernas.agent_version",
+      "gernas.retry_count",
+      "gernas.step_count",
+      "gernas.termination_reason"
+    ],
+    "agent.step": [
+      "gernas.attempt_number",
+      "gernas.step_id",
+      "gernas.step_type"
+    ],
+    "content_safety.check": [
+      "gernas.content_blocked",
+      "gernas.safety_category"
+    ],
+    "document.process": [
+      "gernas.document_status",
+      "gernas.document_type"
+    ],
+    "embedding.create": [
+      "gernas.batch_size",
+      "gernas.model_id",
+      "gernas.provider"
+    ],
+    "evaluation.score": [
+      "gernas.evaluation_metric",
+      "gernas.evaluation_score"
+    ],
+    "guardrail.check": [
+      "gernas.policy_decision",
+      "gernas.policy_id"
+    ],
+    "hitl.approval": [
+      "gernas.hitl_action",
+      "gernas.hitl_outcome",
+      "gernas.hitl_ticket_id"
+    ],
+    "llm.call": [
+      "gernas.model_id",
+      "gernas.provider"
+    ],
+    "memory.access": [
+      "gernas.memory_operation"
+    ],
+    "retrieval.search": [
+      "gernas.empty_result",
+      "gernas.result_count"
+    ],
+    "tool.call": [
+      "gernas.authorization_decision",
+      "gernas.tool_id",
+      "gernas.tool_type"
+    ],
+    "use_case.request": [
+      "gernas.application_id",
+      "gernas.business_domain",
+      "gernas.use_case_id"
+    ],
+    "{method} {route}": [
+      "http.request.method",
+      "http.response.status_code",
+      "http.route"
+    ]
+  },
+  "span_kinds": {
+    "agent.delegate": "CLIENT",
+    "agent.plan": "INTERNAL",
+    "agent.run": "INTERNAL",
+    "agent.step": "INTERNAL",
+    "content_safety.check": "INTERNAL",
+    "document.process": "INTERNAL",
+    "embedding.create": "CLIENT",
+    "evaluation.score": "INTERNAL",
+    "guardrail.check": "INTERNAL",
+    "hitl.approval": "INTERNAL",
+    "llm.call": "CLIENT",
+    "memory.access": "INTERNAL",
+    "retrieval.search": "CLIENT",
+    "tool.call": "CLIENT",
+    "use_case.request": "SERVER",
+    "{method} {route}": "SERVER"
+  },
+  "decorators": {
+    "trace": "(name: 'str | Callable[..., Any] | None' = None, *, kind: 'str | None' = None, **values: 'Any') -> 'Any'",
+    "trace_agent": "(agent_id: 'str | Callable[..., str] | None' = None, *, agent_type: 'str', name: 'str | Callable[..., str] | None' = None, version: 'str | None' = None, framework: 'str' = 'custom', failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_content_safety": "(category: 'str | None' = None, *, policy: 'str | None' = None, risk_level: 'str | None' = None, result_from: 'Callable[[Any], Any] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_delegation": "(child_agent_id: 'str | Callable[..., str] | None' = None, *, child_arg: 'str | None' = None, headers_arg: 'str | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_document": "(document_type: 'str | Callable[..., str] | None' = None, *, outcome_from: 'Callable[[Any], str] | None' = None, chunks_from: 'Callable[[Any], int] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_embedding": "(model_id: 'str | Callable[..., str] | None' = None, *, provider: 'str | None' = None, deployment_id: 'str | None' = None, input_arg: 'str' = 'texts', failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_guardrail": "(policy_id: 'str', *, risk_classification: 'str | Callable[[Any], str] | None' = None, decision_from: 'Callable[[Any], Any] | None' = None, blocks_run: 'bool' = True, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_hitl": "(action: 'str | None' = None, *, timeout_s: 'float | None' = None, ticket_from: 'Callable[[Any], str] | None' = None, outcome_from: 'Callable[[Any], str] | None' = None, approver_role: 'str | None' = None) -> 'Callable[[F], F]'",
+    "trace_llm": "(model_id: 'str | Callable[..., str] | None' = None, *, provider: 'str | None' = None, deployment_id: 'str | None' = None, prompt_template_id: 'str | None' = None, prompt_version: 'str | None' = None, usage_from: 'Callable[[Any], tuple] | None' = None, stream: 'bool' = False, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_memory": "(operation: 'str', *, hit_from: 'Callable[[Any], bool] | None' = None, stale_from: 'Callable[[Any], bool] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_planning": "(*, plan_id: 'str | Callable[..., str] | None' = None, attempt_arg: 'str' = 'attempt', steps_from: 'Callable[[Any], Any] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_request_context": "(*, session_id: 'str | Callable[..., str] | None' = None, task_id: 'str | Callable[..., str] | None' = None, channel: 'str | Callable[..., str] | None' = None, transaction_id: 'str | Callable[..., str] | None' = None) -> 'Callable[[F], F]'",
+    "trace_retrieval": "(*, index_id: 'str | Callable[..., str] | None' = None, top_k: 'int | None' = None, strategy: 'str | None' = None, knowledge_domain: 'str | None' = None, query_rewritten: 'bool | Callable[[Any], bool] | None' = None, results_from: 'Callable[[Any], Any] | None' = None, authorization_decision: 'str | Callable[[Any], str] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_step": "(step_id: 'str | Callable[..., str] | None' = None, *, step_type: 'str', attempt_number: 'int | Callable[..., int]' = 1, plan_id: 'str | Callable[..., str] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_tool": "(tool_id: 'str | Callable[..., str] | None' = None, *, tool_type: 'str' = 'function', tool_version: 'str | None' = None, api_operation: 'str | Callable[..., str] | None' = None, dependency: 'str | None' = None, authorization_decision: 'str | Callable[[Any], str] | None' = None, failure_from: 'Any' = None) -> 'Callable[[F], F]'",
+    "trace_use_case": "(use_case_id: 'str | None' = None, *, channel: 'str | Callable[..., str] | None' = None, request_type: 'str | Callable[..., str] | None' = None, outcome_from: 'Callable[[Any], str] | None' = None, session_id: 'str | Callable[..., str] | None' = None, task_id: 'str | Callable[..., str] | None' = None, transaction_id: 'str | Callable[..., str] | None' = None, new_trace: 'bool' = False, failure_from: 'Any' = None) -> 'Callable[[F], F]'"
+  },
+  "menu_items": [
+    [
+      "1",
+      "Set up telemetry for this project",
+      "a few questions, then gernas.yaml"
+    ],
+    [
+      "2",
+      "Check my setup",
+      "code + gernas.yaml together"
+    ],
+    [
+      "3",
+      "Add editor autocomplete",
+      "schema + $schema line"
+    ],
+    [
+      "4",
+      "What am I missing for dashboards?",
+      "gap report, written to coverage-report.md"
+    ],
+    [
+      "5",
+      "Add @gernas.trace to my code",
+      "shows a diff, asks first"
+    ],
+    [
+      "6",
+      "Test the connection",
+      "configuration, Collector, test span"
+    ],
+    [
+      "0",
+      "Quit",
+      ""
+    ]
+  ],
+  "config_subcommands": [
+    "check",
+    "coverage",
+    "explain",
+    "schema",
+    "show",
+    "validate"
+  ]
+}

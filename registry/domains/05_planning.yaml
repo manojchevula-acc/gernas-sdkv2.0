@@ -1,0 +1,9 @@
+domain: planning
+blueprint: true
+owner: GERNAS OS
+brief: Plans and executed steps (workflow executors, graph nodes, plan steps) - the "Step" level of the Blueprint §10 drill-down.
+fields:
+  - {name: PLAN_ID, key: gernas.plan_id, type: string, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-010, brief: Plan identifier, example: plan_1}
+  - {name: STEP_ID, key: gernas.step_id, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-010, brief: Step identifier (executor / graph node / plan step name), example: compliance}
+  - {name: STEP_TYPE, key: gernas.step_type, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-010, brief: Kind of step, example: graph_node}
+  - {name: ATTEMPT_NUMBER, key: gernas.attempt_number, type: int, required: conditional, sensitivity: internal, cardinality: bounded, rollup: false, action: keep, source: GERNAS-REQ-010, brief: 1-based attempt number of the step or plan, example: 1}

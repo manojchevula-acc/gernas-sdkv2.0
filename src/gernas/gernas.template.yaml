@@ -1,0 +1,1149 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+#  gernas.yaml — the only telemetry configuration a use case needs
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#  WHAT THIS FILE IS
+#    The SDK turns your service into telemetry (traces, metrics, logs) without you
+#    writing telemetry code. This file tells it WHAT each of your functions is —
+#    "this one is the request", "this one is an agent", "this one calls an API" —
+#    and the fixed facts about it that the SDK cannot work out by itself.
+#
+#  WHERE IT GOES
+#    In the ROOT of your project — the folder the process runs from (`WORKDIR` in
+#    your Dockerfile), next to the file you start with. Copy it as `gernas.yaml`.
+#    The SDK looks for it, in this order:
+#      1. the path in GERNAS_CONFIG_PATH (if set)
+#      2. ./gernas.yaml in the working directory
+#      3. gernas.yaml next to your main script
+#    If it is not found, the SDK falls back to GERNAS_* environment variables only,
+#    and every @gernas.trace function runs UNTRACED (with one warning per name).
+#
+#  THE ONE RULE
+#    Your project contains exactly two telemetry things: this file, and
+#    `@gernas.trace` on the functions that matter. Nothing else. No init(), no
+#    flush(), no request_context(), no other decorator, no HTTP hooks, no middleware
+#    lines, no thread wrapping. Everything else is a key in this file.
+#
+#  HOW TO USE IT — six steps
+#    1. Copy this file to your project root as `gernas.yaml`
+#         (or run `gernas` and choose 1 — it writes the subset you need from this file,
+#          or run:  gernas init . --template for the whole thing)
+#    2. Fill in `application:` — the five ids are MANDATORY.
+#    3. Walk through ONE request in your code and list the functions that answer
+#       "who did what": the entry point, the agents, the external calls.
+#    4. Uncomment / rename the example entry in the matching section, and put
+#       `@gernas.trace` on that function. The section decides the span name.
+#    5. Check it:   gernas config check .
+#                   gernas config explain <name>
+#    6. Run your app. On the first traced call the SDK starts itself, and it flushes
+#       when the process exits.
+#
+#  EVERYTHING BELOW THE GLOBAL BLOCKS IS COMMENTED OUT. That is deliberate: a fresh
+#  copy validates and produces no warnings. Uncomment only what you need. A key you
+#  never uncomment costs nothing.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  HOW TO READ THE KEY REFERENCE IN EVERY SECTION
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#    REQUIRED   The entry cannot work without it. If it is missing, the function
+#               runs UNTRACED and one warning is logged (an error under
+#               GERNAS_STRICT=true). It must be a FIXED value — the SDK needs it
+#               before the call, so {from_arg: ...} is refused for these.
+#    OPTIONAL   Leave it out and the SDK uses the default shown. Add it only when
+#               the default is wrong for your service.
+#    FIXED      Cannot be {from_arg: ...} or {from_result: ...}; write a literal
+#               (or ${ENV}).
+#    SET BY SDK The SDK always writes it itself. Never put it in this file: the
+#               loader rejects it (it is not an allowed key for that section).
+#
+#    The "Default when omitted" column is the behaviour you get for free. If a
+#    default says "not recorded", the attribute is simply absent from the span —
+#    the span is still correct, it just carries less detail.
+#
+#  VALUE FORMS — the same four everywhere
+#    fixed             tool_type: api
+#    environment       index_id: ${SEARCH_INDEX:-trade-v4}     (default after ":-")
+#    from an argument  transaction_id: {from_arg: message.transactionId}
+#    from the result   chunk_count: {from_result: chunks}
+#    options           {from_arg: x, default: y}
+#                      {from_arg: x, map: {APPIAN: appian, API: api}, default: api}
+#                      {from_arg: x, only_if_missing: true}    (request context only)
+#    fallbacks         [{from_arg: a.id}, {from_arg: b.id}]     (first value found wins)
+#    Inside { } or [ ] write environment references in quotes: "${VAR:-x}".
+#    A dotted path walks dictionaries and object attributes:
+#    message.request_data.option works for a dict, a dataclass or any object.
+#
+#  RULES — how to say "a returned value means failure" without code
+#    {field: <path in the result>, <condition>: <value>}
+#    conditions: equals · not_equals · in: [..] · present: true · empty: true · gte · lte
+#    Every section accepts `failed_when` (a returned value = the call failed).
+#    Some sections add one more rule of their own (outcome, deny_when, blocked_when,
+#    stale_when) — each is explained where it appears.
+#
+#  WHAT THE SDK ALREADY DOES WITH NO ENTRY AT ALL — do not configure these
+#    · FastAPI / Starlette: one SERVER span per HTTP request (`auto.asgi`), named
+#      "{method} {route}", health endpoints skipped, 5xx marked as errors.
+#    · OpenAI / Azure OpenAI / Anthropic / Bedrock SDK calls: one `llm.call` per
+#      model call, with tokens, stop reason, TTFT and cost (`auto.llm_clients`).
+#    · Threads: work submitted to ThreadPoolExecutor / threading.Thread stays in the
+#      caller's trace (`auto.threads`).
+#    · Outgoing HTTP: `traceparent` is injected (baggage only to internal hosts)
+#      (`auto.http_clients`).
+#    · Service Bus: messages you send carry the trace to the consumer
+#      (`auto.servicebus`).
+#    · LangGraph / LangChain / Microsoft Agent Framework: whole agent runs, steps,
+#      model calls and tool calls — see the ADAPTERS chapter below.
+#    Adding an entry for any of these creates a DUPLICATE span or an unused entry.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  WHAT DO I NEED TO ADD? — read this before anything else
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#   My service...                                  | Add this
+#  ------------------------------------------------|------------------------------
+#   is a Service Bus / queue worker                | use_cases: the handler
+#                                                  | context: (optional) where channel/user is learned
+#   exposes FastAPI endpoints                      | use_cases: the endpoint function
+#                                                  | (auto.asgi already gives the HTTP span)
+#   runs a LangGraph graph                         | nothing for the graph itself —
+#                                                  | gernas.track_langgraph() covers it (ADAPTERS)
+#   runs LangChain chains                          | nothing for the chain —
+#                                                  | gernas.track_langchain() covers it (ADAPTERS)
+#   runs a Microsoft Agent Framework agent         | nothing for the agent —
+#                                                  | gernas.track_agent_framework() covers it (ADAPTERS)
+#   calls OpenAI / Azure OpenAI with their SDK     | nothing — automatic
+#   calls a model with my own HTTP code            | llms: that function
+#   calls an API / DB / blob / queue / MCP server  | tools: that function
+#   searches an index (Azure AI Search, vector DB) | retrievers: that function
+#   computes embeddings with my own code           | embeddings: that function
+#   reads or writes agent memory                   | memory: that function
+#   runs a workflow step / graph node by hand      | steps: that function
+#   generates a plan                               | planning: that function
+#   hands work to another agent by hand            | delegations: that function
+#   checks a policy / moderates content            | guardrails: / content_safety:
+#   parses one document                            | documents: that function
+#   asks a human to approve something              | hitl: that function
+#   only learns request values (channel, user)     | context: that function (no span)
+#
+#  If your answer is "nothing", you still need `application:` and `export:`.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  WHICH KEY FILLS WHICH DASHBOARD PANEL
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#  These are the eleven panels `gernas config coverage` checks. If a panel is empty,
+#  the right-hand column is the key that fills it — nothing else does.
+#
+#   Panel                                   | Fill it with
+#  -----------------------------------------|-------------------------------------
+#   Telemetry export                        | export.exporter (+ otlp_endpoint | jsonl_path)
+#   Identity (every row split by service)   | application: the five ids
+#   Use-case volume, latency and errors     | use_cases: <entry> + failed_when
+#   End-to-end traceability                 | use_cases.<entry>.transaction_id
+#   Agent runs (steps, retries, loops)      | agents: <entry> + agent_type
+#   Model calls (tokens, time to first tok) | auto.llm_clients, or llms: <entry> + provider
+#   Cost                                    | llms.<entry>.model_id + runtime.rate_card_path
+#   Tool calls (latency, dependency map)    | tools: <entry> + tool_type
+#   Retrieval quality (hits, empty rate)    | retrievers: <entry> + top_k, ranking_score
+#   Guardrails (allow / deny / escalate)    | guardrails: <entry> + policy_id
+#   Business outcome (success rate)         | use_cases.<entry>.business_outcome + failed_when
+#
+#  Run `gernas config coverage` to see this list against your file, with the one
+#  change that closes each gap.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  ADAPTERS — LangGraph, LangChain, Microsoft Agent Framework
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#  THE SHORT VERSION: an adapter instruments the whole framework run from ONE line
+#  of code at the entry point. When you use an adapter you add NOTHING to this file
+#  for the agent, its steps, its model calls or its tools. This file then only
+#  carries identity, export and the few gaps the adapter cannot see.
+#
+#  ── LangGraph ────────────────────────────────────────────────────────────────
+#  Apply it once, where the graph is built:
+#
+#      graph = builder.compile()
+#      graph = gernas.track_langgraph(graph, agent_id="pricing_graph",
+#                                     agent_type="orchestrator",
+#                                     provider="azure_openai")
+#      graph.invoke({"question": "..."})
+#
+#  That single call produces, with no YAML entry:
+#      agent.run          one per graph invocation
+#      agent.step         one per node (the node name is the step id)
+#      llm.call           one per model call made through LangChain
+#      tool.call          one per LangChain tool the graph calls
+#      retrieval.search   one per retriever the graph calls
+#  So DO NOT add an `agents:` entry for the graph, and DO NOT decorate the nodes.
+#  Either would create a second, duplicate span (or an unused entry).
+#
+#  What this file still does for a LangGraph service:
+#      application / export / auto    always (identity, destination, client patching)
+#      use_cases                      only if you also want a business-request root:
+#                                     put @gernas.trace on the function that CALLS the
+#                                     graph (a FastAPI route, a queue handler) and
+#                                     declare it under use_cases: — not the graph.
+#      tools / retrievers / llms /    ONLY for calls the adapter cannot see: a direct
+#      documents / guardrails         Azure AI Search client, a Cosmos read, a blob
+#                                     download, your own HTTP model client. Decorate
+#                                     that function and declare it in its section.
+#  If your tools already carry @gernas.trace, call the adapter with
+#  trace_tools=False so the tool call is not recorded twice.
+#
+#  ── LangChain ────────────────────────────────────────────────────────────────
+#  Same contract, one line:
+#      chain = gernas.track_langchain(chain, agent_id="faq_chain",
+#                                     agent_type="worker", provider="azure_openai")
+#  agent.run + a step per runnable + llm.call / tool.call / retrieval.search.
+#  No YAML entry for any of them. Same gap rule as LangGraph. Same trace_tools=False.
+#
+#  ── Microsoft Agent Framework (MAF) ──────────────────────────────────────────
+#      agent = Agent(client, middleware=gernas.track_agent_framework(
+#          "kyc_worker", agent_type="worker", provider="azure_openai",
+#          mcp_server="datalayer"))
+#  That middleware produces, with no YAML entry:
+#      agent.run                 one per agent run
+#      llm.call                  one per chat completion
+#      tool.call                 one per function tool (tool_type="function")
+#      tool.call (tool_type=mcp) one per MCP tool, dependency = mcp_server
+#  MAF's own spans (invoke_agent / chat / execute_tool, and the raw prompts they can
+#  carry) are switched off by default (disable_native=True) — keep it that way.
+#  DO NOT add `agents:` / `tools:` entries for the agent, its chat client or its
+#  functions. Add `tools:` only for calls made OUTSIDE MAF (your own HTTP client, a
+#  direct database call), and decorate those functions.
+#  Server-side MCP: if you own the MCP server, GernasFastMCPMiddleware there gives the
+#  SERVER half of the same trace — again with no YAML entry.
+#
+#  ── What the adapter covers, and what it cannot ──────────────────────────────
+#
+#    Adapter     Covered with no YAML entry                     Not covered
+#    ----------  ---------------------------------------------  -------------------------------
+#    LangGraph   agent.run (per invocation)                      a direct client you call
+#                agent.step (per node)                          inside a node: Azure AI
+#                llm.call (model calls through LangChain)        Search, Cosmos, Blob,
+#                tool.call (LangChain tools)                    your own HTTP model client
+#                retrieval.search (LangChain retrievers)
+#    LangChain   agent.run, a step per runnable,                same as LangGraph
+#                llm.call, tool.call, retrieval.search
+#    MAF         agent.run, llm.call (chat),                    calls made outside the
+#                tool.call (function tools),                    agent (a plain HTTP or
+#                tool.call (MCP, dependency = mcp_server)       database call in your code)
+#
+#  ── So what do I actually put in THIS file for an adapter service? ───────────
+#  Usually only this — no component sections at all:
+#
+#      schema_version: 1
+#      application:  {service_name: my-graph-service, application_id: my-app,
+#                     use_case_id: UC-MY-USE-CASE, business_domain: trade_finance,
+#                     environment: dev}
+#      export:       {exporter: otlp, otlp_transport: http,
+#                     otlp_endpoint: "http://gernas-otel-agent.<ns>.svc.cluster.local:4318"}
+#      auto:         {llm_clients: [azure_openai], threads: true,
+#                     http_clients: [httpx, requests]}
+#
+#  Then add ONE section at a time, only when you find a call the adapter cannot see
+#  (for example `retrievers:` for a direct Azure AI Search client you also decorate).
+#  If you cannot name the call that needs it, you do not need the section.
+#
+#  ── Three questions that decide whether you add an entry ─────────────────────
+#    1. Does an adapter already create this span?          → add nothing.
+#    2. Does the SDK create it automatically (list above)?  → add nothing.
+#    3. Is the function decorated with @gernas.trace?       → it MUST have an entry,
+#       in the section that matches what the function IS (not where it is called).
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  THE FILE STARTS HERE
+# ═══════════════════════════════════════════════════════════════════════════════
+
+schema_version: 1                       # REQUIRED. Always 1. The loader refuses anything else.
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  APPLICATION — who you are. Stamped on EVERY span, metric and log record.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: always. These five ids are what make your telemetry findable. Ask your
+#  platform team for the registered values; do not invent them.
+#  WHY: every dashboard filters by use_case_id + application_id, and cost, success
+#  rate and adoption are all grouped by business_domain. Without them the SDK
+#  refuses to start (GernasConfigError naming every missing variable).
+#
+#  key               REQ?      DEFAULT IF OMITTED   WHAT IT IS
+#  service_name:      REQUIRED  — (no default)       Deployable name (OTel service.name), e.g. lc-workability
+#  service_version:   OPTIONAL  0.0.0                Version of this build; set from CI, not by hand
+#  application_id:    REQUIRED  —                    Registered application id (CMDB / app registry)
+#  use_case_id:       REQUIRED  —                    Registered use-case id — the key of every KPI
+#  business_domain:   REQUIRED  —                    Line of business, e.g. trade_finance
+#  environment:       REQUIRED  —                    local | dev | uat | prod
+#
+#  The ${GERNAS_X:-fallback} form means: the environment variable if set, else the
+#  fallback. That is how Helm sets per-environment values without editing this file.
+#  A real environment variable ALWAYS wins over the value written here.
+#  agent_version has no key here — set it with GERNAS_AGENT_VERSION (it defaults to
+#  service_version and is only used by agents).
+application:
+  service_name: ${GERNAS_SERVICE_NAME:-my-service}
+  service_version: ${GERNAS_SERVICE_VERSION:-0.0.0}
+  application_id: ${GERNAS_APPLICATION_ID:-my-application}
+  use_case_id: ${GERNAS_USE_CASE_ID:-UC-MY-USE-CASE}
+  business_domain: ${GERNAS_BUSINESS_DOMAIN:-trade_finance}
+  environment: ${GERNAS_ENVIRONMENT:-local}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  INFRASTRUCTURE — where you run. Optional; every key defaults to empty.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: only if your platform does not already set the GERNAS_* variables.
+#  WHY: lets you filter traces by cluster/namespace/region in ADX.
+#  The pod name is NOT set here: inside Kubernetes the SDK reads HOSTNAME itself.
+#  (The loader does not validate the key names in this block — a typo is silent.)
+#
+#  key        REQ?      DEFAULT IF OMITTED   WHAT IT IS
+#  cluster:    OPTIONAL  "" (not recorded)    AKS cluster name
+#  namespace:  OPTIONAL  "" (not recorded)    Kubernetes namespace
+#  region:     OPTIONAL  "" (not recorded)    Cloud region, e.g. uaenorth
+infrastructure:
+  cluster: ${GERNAS_CLUSTER:-}
+  namespace: ${GERNAS_NAMESPACE:-}
+  region: ${GERNAS_REGION:-}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  EXPORT — where telemetry goes.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: always. Keep the defaults for local work; Helm overrides them in AKS.
+#  WHY: with no destination there is no telemetry, and with the wrong transport the
+#  Collector never answers.
+#
+#  key                 REQ?               DEFAULT IF OMITTED        WHAT IT IS
+#  exporter:            OPTIONAL           otlp                      otlp | console | jsonl | off
+#  otlp_endpoint       when exporter=otlp — (error if missing)      Collector / node agent / APIM URL
+#  otlp_transport:      OPTIONAL           grpc                      grpc (4317) or http (4318, APIM)
+#  sampling_rate:       OPTIONAL           1.0                       0.0–1.0 share of traces kept
+#  otlp_timeout_s:      OPTIONAL           10                        seconds per export attempt
+#  metric_interval_ms:  OPTIONAL           30000                     how often metrics are sent
+#  jsonl_path:          OPTIONAL           logs/telemetry.jsonl      file used by exporter: jsonl
+#
+#  This template ships `jsonl` so a fresh copy works on a laptop with no Collector.
+#  Where each value goes in practice:
+#      laptop              exporter: jsonl   (or GERNAS_EXPORTER=console to print spans)
+#      AKS                 exporter: otlp, otlp_transport: http,
+#                          otlp_endpoint: http://gernas-otel-agent.<ns>.svc.cluster.local:4318
+#      APIM edge           exporter: otlp, otlp_transport: http,
+#                          otlp_endpoint: https://<apim>/otlp
+#  Secrets are NEVER written here — the loader refuses api_key / token / password /
+#  secret / connection_string keys. They travel as environment variables:
+#      GERNAS_OTLP_API_KEY   sent as "authorization: Bearer <value>"
+#      GERNAS_OTLP_HEADERS   "name=value,name2=value2" — this is how an APIM
+#                            subscription key travels: Ocp-Apim-Subscription-Key=<key>
+#      GERNAS_ENABLED=false  switches all telemetry off without touching this file
+export:
+  exporter: ${GERNAS_EXPORTER:-jsonl}
+  otlp_endpoint: ${GERNAS_OTLP_ENDPOINT:-http://127.0.0.1:4317}
+  otlp_transport: ${GERNAS_OTLP_TRANSPORT:-grpc}
+  sampling_rate: ${GERNAS_SAMPLING_RATE:-1.0}
+  otlp_timeout_s: ${GERNAS_OTLP_TIMEOUT_S:-10}
+  metric_interval_ms: ${GERNAS_METRIC_INTERVAL_MS:-30000}
+  jsonl_path: ${GERNAS_JSONL_PATH:-logs/telemetry.jsonl}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  RUNTIME — the limits that produce the agent KPIs.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: only to change a limit. The defaults are right for most services.
+#  WHY: max_steps catches a runaway agent; loop_threshold catches an agent that keeps
+#  calling the same tool with the same input. Both are recorded on the agent.run span
+#  and counted in gernas.agent.* metrics.
+#
+#  key             REQ?      DEFAULT IF OMITTED   WHAT IT IS
+#  max_steps:       OPTIONAL  50                   steps per run before max_step_violation=true
+#  loop_threshold:  OPTIONAL  3                    same tool + same input this many times = loop
+#  rate_card_path:  OPTIONAL  "" (no cost)         JSON rate card → gernas.estimated_cost on llm.call
+runtime:
+  max_steps: ${GERNAS_MAX_STEPS:-50}
+  loop_threshold: ${GERNAS_LOOP_THRESHOLD:-3}
+  rate_card_path: ${GERNAS_RATE_CARD_PATH:-}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  AUTO — what the SDK does by itself. All on by default.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: nothing, normally. This block exists so you can switch something OFF.
+#  WHY: each key removes a piece of code you would otherwise have to write.
+#
+#  key            REQ?      DEFAULT IF OMITTED        WHAT IT DOES / WHY IT MATTERS
+#  init:           OPTIONAL  true                      start the SDK from this file on the
+#                                                     first @gernas.trace call. Set false only
+#                                                     if your application calls gernas.configure()
+#                                                     itself.
+#  flush_on_exit:  OPTIONAL  true                      flush at process exit — no flush() in code
+#  llm_clients:    OPTIONAL  all supported             which OpenAI-SDK clients to trace with no
+#                          (azure_openai, openai,      decorator: azure_openai, openai, anthropic,
+#                           anthropic, bedrock)        bedrock. Set a list to limit it.
+#  threads:        OPTIONAL  true                      ThreadPoolExecutor / threading.Thread keep
+#                                                     the trace — no wrap_in_context()
+#  http_clients:   OPTIONAL  both (httpx, requests)    outgoing HTTP carries traceparent; baggage
+#                                                     only to internal hosts
+#  servicebus:     OPTIONAL  true                      Service Bus messages you send carry the
+#                                                     trace to the consumer
+#  asgi:           OPTIONAL  true                      FastAPI / Starlette: one SERVER span per
+#                                                     request, no code in main.py
+auto:
+  init: true
+  flush_on_exit: true
+  llm_clients: [azure_openai]
+  threads: true
+  http_clients: [httpx, requests]
+  servicebus: true
+  asgi: true
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  REQUEST — default request context for every use_cases: entry.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: only values that are the same for every request in this service.
+#  WHY: they are copied onto every span of the request (and onto outgoing calls), so
+#  you do not repeat them in each entry. A value in a use_cases entry wins over these.
+#  Values here must be FIXED — use {from_arg: ...} on the entry for per-request values.
+#
+#  key             REQ?      DEFAULT IF OMITTED   WHAT IT IS
+#  channel:         OPTIONAL  not recorded         api | appian | mobile | servicebus …
+#  request_type:    OPTIONAL  not recorded         the kind of request, if it never varies
+#  principal_type:  OPTIONAL  not recorded         human | agent | service
+#  tenant:          OPTIONAL  not recorded         if you serve several tenants
+#  department:      OPTIONAL  not recorded         business unit
+#  session_id:      OPTIONAL  not recorded         usually better per request, in the entry
+#  task_id:         OPTIONAL  not recorded         usually better per request, in the entry
+#  transaction_id:  OPTIONAL  not recorded         fills session_id AND task_id
+#  user_id:         OPTIONAL  not recorded         HMAC-tokenized; needs GERNAS_USER_TOKEN_KEY
+request:
+  channel: api
+  # request_type: standard
+  # principal_type: service
+  # tenant: fab
+  # department: trade
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  EVALUATION — the default evaluator name for quality scores.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: only if you record quality scores with gernas.record_evaluation(...).
+#  WHY: the evaluator name is how a score is attributed to the judge that produced it.
+#  Default when omitted: no evaluator name (the score is still recorded).
+evaluation:
+  evaluator: my-groundedness-judge
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  DEFAULTS — a value every entry of one kind shares.
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: when every agent (or every tool, …) has the same value.
+#  WHY: write it once instead of in every entry. Precedence, highest first:
+#      the entry itself  →  defaults.<kind>  →  request:  →  environment  →  SDK default
+#  Any key allowed in that section is allowed here. Example:
+#      defaults:
+#        tool: {dependency: core-banking, authorization_decision: not_evaluated}
+#        agent: {agent_type: worker}
+defaults: {}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  NAMES — an approved list of component names (optional governance).
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: only if your platform publishes an approved-names file.
+#  WHY: with a registry, `gernas config check` fails when a name in this file is not
+#  approved — this is how several teams keep agent ids consistent.
+#  Default when omitted: names are not checked.
+names:
+  registry: ${GERNAS_NAMES_REGISTRY:-}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  COMPONENT SECTIONS
+#  The SECTION a name appears in decides what the function IS. That is the whole
+#  mechanism: move a name from `tools:` to `agents:` and the same function produces
+#  an agent.run span instead of a tool.call span. Put it in the section that matches
+#  what the function is, not where it is called from.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  USE_CASES  →  span "use_case.request"   (SERVER — the root of one request)
+# ───────────────────────────────────────────────────────────────────────────────
+use_cases: {}
+#
+#  ADD AN ENTRY WHEN: you decorate the function where ONE business request starts —
+#  a Service Bus handler, an HTTP endpoint, a scheduled job.
+#  WHY: this is the span everything else hangs under. Without it the agents and tools
+#  of a request become separate traces, and success rate and cost per request cannot
+#  be computed.
+#  ONE per entry point — not per agent, not per helper.
+#  DO NOT ADD: a framework graph or chain (the adapter opens its own run), a helper,
+#  or a loop body.
+#
+#  key               REQ?      DEFAULT IF OMITTED                    WHAT IT IS / WHY
+#  transaction_id:    OPTIONAL  not recorded                          business transaction id;
+#                                                                    fills session_id AND task_id
+#  session_id:        OPTIONAL  = transaction_id                      only if session ≠ transaction
+#  task_id:           OPTIONAL  = transaction_id                      only if task ≠ transaction
+#  channel:           OPTIONAL  request.channel, else not recorded    how the request arrived
+#  request_type:      OPTIONAL  request.request_type, else not recorded  kind of request
+#  user_id:           OPTIONAL  not recorded                          requesting user; HMAC-tokenized
+#  principal_type:    OPTIONAL  not recorded                          human | agent | service
+#  tenant:            OPTIONAL  not recorded                          tenant, if multi-tenant
+#  department:        OPTIONAL  not recorded                          business unit
+#  context_from:      OPTIONAL  none                                  the argument carrying the caller's
+#                                                                    trace headers (Service Bus props,
+#                                                                    HTTP headers) — this is what joins
+#                                                                    your trace to the sender's
+#  use_case_id:       OPTIONAL  application.use_case_id               only if this service hosts
+#                                                                    several use cases
+#  outcome:           OPTIONAL  none (an exception = failure)         RULE: a returned value means
+#                                                                    success, else failure → success KPI
+#  business_outcome:  OPTIONAL  none                                  alternative to outcome: read
+#                                                                    success|partial|failure|abandoned
+#                                                                    from the result
+#  sticky_context:    OPTIONAL  true                                  false for a BATCH handler: one
+#                                                                    call, many transactions — values
+#                                                                    must not carry over between items
+#  failed_when:       OPTIONAL  none                                  RULE: a returned value means the
+#                                                                    request failed (soft failure)
+#
+#  SET BY SDK (never write): operation, execution_status, application_id,
+#  business_domain, gernas.sdk.version.
+#
+#  EXAMPLE — uncomment, rename to your function, keep only the keys you need:
+#
+#    handle_message:
+#      transaction_id: {from_arg: message.transactionId}
+#      request_type: {from_arg: message.request_data.requested_process, default: standard}
+#      context_from: {from_arg: application_properties}
+#      channel: servicebus
+#      user_id: {from_arg: message.user_oid}
+#      outcome: {field: success, equals: true}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  REQUEST CONTEXT — allowed on EVERY entry, in every section below
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD: on any entry when that function is the first place the value is known.
+#  WHY: the values are bound around the call, copied onto every span inside it, and
+#  carried to remote services as W3C baggage. Inside a use case they stay for the
+#  rest of the request — so a value learned by `process()` reaches the callbacks that
+#  run after it returns.
+#
+#  session_id:      OPTIONAL  not recorded   groups work; usually = the business transaction
+#  task_id:         OPTIONAL  not recorded   the unit of work; usually = the transaction
+#  transaction_id:  OPTIONAL  not recorded   the business transaction; fills session AND task
+#  channel:         OPTIONAL  not recorded   how the request arrived
+#  user_id:         OPTIONAL  not recorded   tokenized with HMAC; the raw id is never recorded,
+#                                           and without GERNAS_USER_TOKEN_KEY it is not recorded
+#                                           at all
+#  principal_type:  OPTIONAL  not recorded   human | agent | service (unknown values are dropped)
+#  tenant:          OPTIONAL  not recorded   if you serve several tenants
+#  department:      OPTIONAL  not recorded   business unit
+#  context_from:    OPTIONAL  none           {from_arg: <argument>} only: continues the caller's trace
+#  failed_when:     OPTIONAL  none           RULE: a returned value means failure
+#
+#  `only_if_missing: true` keeps a value an upstream caller already sent:
+#      task_id: {from_arg: message.taskId, only_if_missing: true}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  CONTEXT  →  NO SPAN
+# ───────────────────────────────────────────────────────────────────────────────
+context: {}
+#
+#  ADD AN ENTRY WHEN: a function only KNOWS request values — it looks up the channel
+#  or the user, and you want the rest of the request to carry them.
+#  WHY: it binds context without adding a span, so the trace stays readable.
+#  DO NOT ADD: a function that does real work — give it its own section instead.
+#
+#  Allowed keys: exactly the request-context keys above (session_id, task_id,
+#  transaction_id, channel, user_id, principal_type, tenant, department) plus
+#  context_from. No attributes, no rules — there is no span to put them on.
+#
+#  EXAMPLE:
+#    process:
+#      transaction_id: {from_arg: txn_id}
+#      channel: {from_arg: channel}
+#      user_id: {from_arg: user_id}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  AGENTS  →  span "agent.run"   (INTERNAL — one agent execution)
+# ───────────────────────────────────────────────────────────────────────────────
+agents: {}
+#
+#  ADD AN ENTRY WHEN: you put @gernas.trace on an agent / orchestrator / worker
+#  function that you drive yourself.
+#  WHY: the run owns the KPIs — steps, retries, loops, termination reason, success
+#  and abandonment rates. Without an agent.run, model and tool calls have no run to
+#  belong to and `gernas.agent_run_id` is absent.
+#  DO NOT ADD: a LangGraph graph, a LangChain chain or a MAF Agent instrumented with
+#  gernas.track_* — the adapter stamps agent_id and agent_type itself. An entry for
+#  one of those is never used and only produces a "declared but never used" warning.
+#
+#  key            REQ?      DEFAULT IF OMITTED          WHAT IT IS / WHY
+#  agent_type:     REQUIRED  — (FIXED)                   worker | orchestrator | gate | router.
+#                                                       The SDK cannot guess the role, and the
+#                                                       dashboards separate workers from
+#                                                       orchestrators.
+#  agent_id:       OPTIONAL  the entry name              stable registered id. Set it when the
+#                                                       function name may change; dashboards group
+#                                                       by it.
+#  agent_name:     OPTIONAL  = agent_id                  human-readable name
+#  agent_version:  OPTIONAL  service_version (0.0.0)     version of the agent logic, not of the pod
+#  framework:      OPTIONAL  custom                      custom | agent_framework | langchain |
+#                                                       langgraph. Set it only when you open the
+#                                                       run yourself around a framework call;
+#                                                       adapters set it for you.
+#  llm:            OPTIONAL  none                        reference to an entry under `llms:` —
+#                                                       documentation only, no behaviour
+#  failed_when:    OPTIONAL  none (only exceptions)      RULE: a returned value means the run
+#                                                       failed → termination_reason=error.
+#                                                       Use it for workers that return
+#                                                       {"agent_run_status": false} instead of raising.
+#
+#  SET BY SDK (never write): agent_run_id, termination_reason, step_count, retry_count,
+#  loop_detected, loop_repeat_count, max_step_violation, parent_run_id, delegation_path.
+#
+#  EXAMPLE:
+#    ComplianceAgent.run:
+#      agent_type: worker
+#      agent_id: lc_compliance
+#      failed_when: {field: agent_run_status, equals: false}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  LLMS  →  span "llm.call"   (CLIENT — one model call)
+# ───────────────────────────────────────────────────────────────────────────────
+llms: {}
+#
+#  ADD AN ENTRY WHEN: you call a model with YOUR OWN HTTP code (requests, httpx, a
+#  vendor SDK the patcher does not cover) and you decorate that function.
+#  WHY: tokens, cost, stop reason, TTFT and fallback rate come from this span.
+#  DO NOT ADD: an OpenAI / Azure OpenAI / Anthropic / Bedrock SDK call — those are
+#  traced automatically (`auto.llm_clients`) and an entry would duplicate the span.
+#  DO NOT ADD: a model call inside LangGraph / LangChain / MAF — the adapter covers it.
+#
+#  key                REQ?      DEFAULT IF OMITTED              WHAT IT IS / WHY
+#  provider:           REQUIRED  — (FIXED)                       azure_openai | openai | anthropic |
+#                                                               bedrock | … The SDK cannot infer it
+#                                                               from arbitrary HTTP code.
+#  model_id:           OPTIONAL  the call's `model` or           the model name. If neither is
+#                               `model_id` argument             available the attribute is absent,
+#                                                               and conformance will flag it — so set
+#                                                               it for hand-written clients.
+#  deployment_id:      OPTIONAL  not recorded                    Azure deployment name
+#  model_version:      OPTIONAL  read from the response          a value here is written as-is; if
+#                               (result.model / model_version)   omitted, the SDK records what the
+#                                                               provider reports
+#  prompt_template_id:  OPTIONAL  not recorded                    id of the prompt template — never
+#                                                               the prompt text
+#  prompt_version:     OPTIONAL  not recorded                    version of that template
+#  failed_when:        OPTIONAL  none                            RULE: a returned value means failure
+#
+#  SET BY SDK (never write): token_input, token_output, token_cached, estimated_cost,
+#  stop_reason, error_category, fallback_used, ttft_ms, tokens_per_second.
+#
+#  EXAMPLE:
+#    reasoning:
+#      provider: azure_openai
+#      model_id: gpt-4o
+#      deployment_id: ${AOAI_DEPLOYMENT:-gpt-4o-prod}
+#      prompt_template_id: compliance-check
+#      prompt_version: "3"
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  EMBEDDINGS  →  span "embedding.create"   (CLIENT — one embedding call)
+# ───────────────────────────────────────────────────────────────────────────────
+embeddings: {}
+#
+#  ADD AN ENTRY WHEN: you compute embeddings with your own code and decorate that
+#  function.
+#  WHY: embedding volume, batch size and token cost are attributed to the use case.
+#  DO NOT ADD: an embeddings call made through the OpenAI SDK — it is patched
+#  automatically. DO NOT ADD: an embedding inside a retriever the adapter covers.
+#
+#  key            REQ?      DEFAULT IF OMITTED          WHAT IT IS / WHY
+#  provider:       REQUIRED  — (FIXED)                   azure_openai | openai | …
+#  model_id:       OPTIONAL  the call's `model` or       the embedding model / deployment
+#                           `model_id` argument
+#  deployment_id:  OPTIONAL  not recorded                Azure deployment name
+#  failed_when:    OPTIONAL  none                        RULE: a returned value means failure
+#
+#  SET BY SDK (never write): batch_size, token_input, token_cached, estimated_cost.
+#
+#  EXAMPLE:
+#    get_text_embedding:
+#      provider: azure_openai
+#      model_id: ${EMBEDDING_MODEL:-text-embedding-ada-002}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  TOOLS  →  span "tool.call"   (CLIENT — one API / DB / blob / queue / MCP call)
+# ───────────────────────────────────────────────────────────────────────────────
+tools: {}
+#
+#  ADD AN ENTRY WHEN: you decorate a function that calls something outside your
+#  process — an API, a database, a blob store, a queue, an MCP tool.
+#  WHY: this is the dependency map. It records WHICH system was called, whether it
+#  was slow, and whether it failed — with payload SIZES, never payloads.
+#  DO NOT ADD: a tool inside LangGraph / LangChain / MAF — the adapter records it.
+#  DO NOT ADD: a pure function or an in-process helper.
+#
+#  key                     REQ?      DEFAULT IF OMITTED        WHAT IT IS / WHY
+#  tool_type:               OPTIONAL  function                  api | database | messaging | mcp |
+#                                                              function. The decorator's own default
+#                                                              is "function", which is almost never
+#                                                              what you want for an external call —
+#                                                              set it.
+#  tool_id:                 OPTIONAL  the entry name            stable id; dashboards group by it
+#  tool_version:            OPTIONAL  not recorded              version of the API / contract
+#  api_operation:           OPTIONAL  not recorded              e.g. "POST /callback". Keep it
+#                                                              bounded — no ids in it.
+#  dependency:              OPTIONAL  not recorded              the system behind it: appian,
+#                                                              azure_ai_search, azure_cosmos,
+#                                                              core-banking. This is the field that
+#                                                              makes the dependency map work.
+#  authorization_decision:  OPTIONAL  not_evaluated, then        allow | deny | not_evaluated. The
+#                                    "allow" when the call        SDK writes not_evaluated at the
+#                                    succeeds                     start and allow on success; an
+#                                                                 auth error is recorded as deny.
+#                                                                 Set it only if YOUR code decides
+#                                                                 access (or map it from the result).
+#  failed_when:             OPTIONAL  none                      RULE: e.g. {field: status_code, gte: 500}
+#                                                              — a 5xx becomes an error with the
+#                                                              error_category derived from the status
+#
+#  SET BY SDK (never write): request_size_bytes, response_size_bytes.
+#
+#  EXAMPLE:
+#    appian_callback_post:
+#      tool_type: api
+#      dependency: appian
+#      api_operation: POST /callback
+#      failed_when: {field: status_code, gte: 500}
+#
+#    cosmos_trade_checklist_read:
+#      tool_type: database
+#      dependency: azure_cosmos
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  RETRIEVERS  →  span "retrieval.search"   (CLIENT — one search / RAG query)
+# ───────────────────────────────────────────────────────────────────────────────
+retrievers: {}
+#
+#  ADD AN ENTRY WHEN: you decorate a search / vector-query function of your own.
+#  WHY: result count, empty-result rate, top-k, ranking score and the source document
+#  are what tell you whether retrieval — not the model — is the problem.
+#  Query text and retrieved content are NEVER recorded.
+#  DO NOT ADD: a retriever inside LangGraph / LangChain — the adapter records it.
+#
+#  key                     REQ?      DEFAULT IF OMITTED        WHAT IT IS / WHY
+#  index_id:                OPTIONAL  not recorded              which index was searched
+#  retrieval_strategy:      OPTIONAL  not recorded              vector | keyword | hybrid | semantic
+#  top_k:                   OPTIONAL  the call's `top_k`        how many results were asked for
+#                                     argument, then `k`
+#  knowledge_domain:        OPTIONAL  not recorded              knowledge area searched
+#  query_rewritten:         OPTIONAL  not recorded              true when the query was rewritten
+#                                                              first (or map it from the result)
+#  authorization_decision:  OPTIONAL  not recorded              allow | deny, when the store enforces
+#                                                              document-level access
+#  result_list:             OPTIONAL  the result itself         path to the list of hits inside the
+#                                                              result (omit if the result IS the list)
+#  score_field:             OPTIONAL  built-in names            field of each hit holding its score:
+#                                                              score, relevance_score, rerank_score,
+#                                                              similarity (also under `metadata`)
+#  id_field:                OPTIONAL  built-in names            source_id, doc_id, document_id, id, source
+#  version_field:           OPTIONAL  built-in names            document_version, doc_version, version
+#  ranking_score:           OPTIONAL  = top hit's score         set it directly instead of score_field
+#  source_id:               OPTIONAL  = top hit's id            set it directly instead of id_field
+#  document_version:        OPTIONAL  = top hit's version       set it directly instead of version_field
+#  failed_when:             OPTIONAL  none                      RULE: a returned value means failure
+#
+#  SET BY SDK (never write): result_count, empty_result.
+#
+#  WHY THE *_field KEYS EXIST: every search client names its fields differently.
+#  Tell the SDK once where the score, the id and the version live in one hit, and it
+#  fills ranking_score / source_id / document_version for you. With no keys at all it
+#  tries the common names above; if your client uses none of them, add the field names.
+#
+#  EXAMPLE — Azure AI Search returning objects with similarity_score and id:
+#    lc_dense_retrieval:
+#      index_id: ${AZURE_SEARCH_INDEX_NAME_1:-assab_trade_std_docs_index_ver4}
+#      retrieval_strategy: vector
+#      top_k: 5
+#      score_field: similarity_score
+#      id_field: id
+#
+#  EXAMPLE — a client returning a dict of {"hits": [...]}:
+#    product_search:
+#      index_id: products-v3
+#      result_list: hits
+#      score_field: relevance
+#      id_field: doc_id
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  MEMORY  →  span "memory.access"   (INTERNAL — one memory read or write)
+# ───────────────────────────────────────────────────────────────────────────────
+memory: {}
+#
+#  ADD AN ENTRY WHEN: you decorate a function that reads or writes agent memory
+#  (a session store, a vector memory, a cache you treat as memory).
+#  WHY: hit rate and staleness are the memory KPIs; a write is measured by size.
+#
+#  key                REQ?      DEFAULT IF OMITTED              WHAT IT IS / WHY
+#  memory_operation:   REQUIRED  — (FIXED)                       read | write. The SDK cannot tell
+#                                                               a read from a write.
+#  memory_hit:         OPTIONAL  a non-empty result counts as     was something found? Map it when
+#                                a hit                           "empty" is not how your store says
+#                                                               "nothing found"
+#  memory_stale:       OPTIONAL  not recorded                    was the entry stale? (or use stale_when)
+#  stale_when:         OPTIONAL  none                            RULE: {field: age_days, gte: 30}
+#  failed_when:        OPTIONAL  none                            RULE: a returned value means failure
+#
+#  SET BY SDK (never write): memory_size_bytes.
+#
+#  EXAMPLE:
+#    load_session:
+#      memory_operation: read
+#      memory_hit: {from_result: found}
+#      stale_when: {field: age_days, gte: 30}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  STEPS  →  span "agent.step"   (INTERNAL — one step of a run)
+# ───────────────────────────────────────────────────────────────────────────────
+steps: {}
+#
+#  ADD AN ENTRY WHEN: you run workflow steps yourself (a node you execute by hand, a
+#  stage of a pipeline) and decorate each one.
+#  WHY: steps per run is a core KPI, and a step is where attempts and plan position
+#  are recorded.
+#  DO NOT ADD: a LangGraph node — the adapter already makes each node an agent.step.
+#  A step outside a run still produces a span; it simply has no run context.
+#
+#  key              REQ?      DEFAULT IF OMITTED        WHAT IT IS / WHY
+#  step_type:        REQUIRED  — (FIXED)                 validation | extraction | enrichment | …
+#  step_id:          OPTIONAL  the entry name            stable id of the step; defaults to the name
+#  attempt_number:   OPTIONAL  1                         which attempt this is (retries)
+#  plan_id:          OPTIONAL  not recorded              the plan this step belongs to
+#  plan_step_count:  OPTIONAL  not recorded              how many steps the plan has
+#  failed_when:      OPTIONAL  none                      RULE: a returned value means failure
+#
+#  EXAMPLE:
+#    validate_application:
+#      step_type: validation
+#      attempt_number: {from_arg: attempt, default: 1}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  PLANNING  →  span "agent.plan"   (INTERNAL — plan generation)
+# ───────────────────────────────────────────────────────────────────────────────
+planning: {}
+#
+#  ADD AN ENTRY WHEN: you decorate the function that produces a plan.
+#  WHY: planning latency and plan size are the planning KPIs, and plan_id links the
+#  steps that follow to the plan that produced them.
+#
+#  key              REQ?      DEFAULT IF OMITTED              WHAT IT IS / WHY
+#  plan_id:          OPTIONAL  the call's `plan_id` argument,   id of this plan
+#                              else generated: plan_<16 hex>
+#  attempt_number:   OPTIONAL  1 (read from the `attempt`      which planning attempt this is
+#                              argument when present)
+#  plan_step_count:  OPTIONAL  len(result) when the result is   how many steps the plan has
+#                              a list, else result.steps
+#  failed_when:      OPTIONAL  none                            RULE: a returned value means failure
+#
+#  EXAMPLE:
+#    make_plan:
+#      plan_id: {from_arg: request_id}
+#      attempt_number: 1
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  DELEGATIONS  →  span "agent.delegate"   (CLIENT — one agent-to-agent hand-off)
+# ───────────────────────────────────────────────────────────────────────────────
+delegations: {}
+#
+#  ADD AN ENTRY WHEN: you decorate the function that hands work to another agent by
+#  hand (an A2A call, an orchestrator calling a sub-agent).
+#  WHY: this is how the delegation path (root>child>grandchild) and inter-agent
+#  failure rate are reconstructed.
+#  DO NOT ADD: a nested @gernas.trace agent call — that already records parent_run_id
+#  and the delegation path automatically.
+#
+#  key              REQ?      DEFAULT IF OMITTED   WHAT IT IS / WHY
+#  child_agent_id:   OPTIONAL  the entry name       the agent receiving the work
+#  failed_when:      OPTIONAL  none                 RULE: a returned value means failure
+#
+#  SET BY SDK (never write): parent_agent_id, delegation_path.
+#
+#  EXAMPLE:
+#    hand_off_to_kyc:
+#      child_agent_id: kyc_worker
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  GUARDRAILS  →  span "guardrail.check"   (INTERNAL — one policy decision)
+# ───────────────────────────────────────────────────────────────────────────────
+guardrails: {}
+#
+#  ADD AN ENTRY WHEN: you decorate a policy / authorisation / validation check.
+#  WHY: the policy-block rate is a compliance KPI, and a block has to be visible as a
+#  decision — not as a crash.
+#  A DENY IS NORMAL BEHAVIOUR: the span stays OK, the decision is an attribute.
+#
+#  key                   REQ?      DEFAULT IF OMITTED          WHAT IT IS / WHY
+#  policy_id:             REQUIRED  — (FIXED)                   the policy being checked, e.g.
+#                                                              PDPL-IN-001. It is the dimension of
+#                                                              the block-rate KPI.
+#  policy_decision:       OPTIONAL  inferred from the result;    allow | deny | warn | escalate.
+#                                  "allow" when nothing is       The SDK understands a bool, a
+#                                  found; "escalate" on error   (decision, reason) tuple and dicts
+#                                                               with decision/allowed/blocked.
+#  deny_when:             OPTIONAL  none                        RULE: a returned value means DENY
+#                                                              (the readable alternative to inference)
+#  policy_triggered:      OPTIONAL  the reason from the result   which rule fired
+#  risk_classification:   OPTIONAL  the category from the        risk class of this check
+#                                  result
+#  risk_level:            OPTIONAL  not recorded                 safe | low | medium | high
+#  blocks_run:            OPTIONAL  true                         a deny ends the agent run with
+#                                                              termination_reason=policy_block
+#  failed_when:           OPTIONAL  none                         RULE: a returned value means failure
+#
+#  EXAMPLE:
+#    pii_screen:
+#      policy_id: PDPL-IN-001
+#      deny_when: {field: has_pii, equals: true}
+#      risk_level: high
+#      blocks_run: true
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  CONTENT_SAFETY  →  span "content_safety.check"   (INTERNAL — one moderation)
+# ───────────────────────────────────────────────────────────────────────────────
+content_safety: {}
+#
+#  ADD AN ENTRY WHEN: you decorate a content moderation / safety filter.
+#  WHY: blocked-content rate and the category that fired are the safety KPIs.
+#
+#  key                REQ?      DEFAULT IF OMITTED            WHAT IT IS / WHY
+#  safety_category:    REQUIRED  — (FIXED)                     what is checked: harmful_content |
+#                                                             pii | prompt_injection | …
+#  content_blocked:    OPTIONAL  inferred from the result;      was the content blocked?
+#                                false when nothing is found
+#  blocked_when:       OPTIONAL  none                          RULE: a returned value means BLOCKED
+#  policy_decision:    OPTIONAL  not recorded                   allow | deny | warn | escalate
+#  policy_triggered:   OPTIONAL  not recorded                   which policy fired (also set
+#                                                             automatically when blocked and a
+#                                                             policy is given)
+#  risk_level:         OPTIONAL  "high" when blocked,           severity of the finding
+#                                "safe" when not
+#  failed_when:        OPTIONAL  none                          RULE: a returned value means failure
+#
+#  EXAMPLE:
+#    output_moderation:
+#      safety_category: harmful_content
+#      blocked_when: {field: blocked, equals: true}
+#      policy_triggered: fab-content-policy
+#      risk_level: medium
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  DOCUMENTS  →  span "document.process"   (INTERNAL — one received document)
+# ───────────────────────────────────────────────────────────────────────────────
+documents: {}
+#
+#  ADD AN ENTRY WHEN: you decorate the function that processes ONE document and you
+#  can name its type and its outcome at that boundary.
+#  WHY: documents received / parsed / rejected / failed, and chunks per document, are
+#  the document KPIs. Content, file names and paths are NEVER recorded.
+#  DO NOT ADD: a batch processor that handles a collection of documents — there is no
+#  single type/status to record, and guessing one produces a wrong KPI.
+#
+#  key              REQ?      DEFAULT IF OMITTED              WHAT IT IS / WHY
+#  document_type:    OPTIONAL  the call's `document_type`       invoice | bill_of_lading | lc |
+#                              argument, else not recorded      emirates_id | …
+#  document_status:  OPTIONAL  "parsed" on success,             parsed | rejected | failed
+#                              "failed" on an exception
+#  status_field:     OPTIONAL  none                             name of the result field that holds
+#                                                              parsed/rejected/failed
+#  outcome:          OPTIONAL  none                             RULE: a returned value means parsed,
+#                                                              else rejected
+#  chunk_count:      OPTIONAL  not recorded                     how many chunks were produced
+#  failed_when:      OPTIONAL  none                             RULE: a returned value means failure
+#
+#  EXAMPLE:
+#    parse_document:
+#      document_type: {from_arg: kind}
+#      status_field: status
+#      chunk_count: {from_result: chunks}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  HITL  →  span "hitl.approval"   (INTERNAL — one human approval)
+# ───────────────────────────────────────────────────────────────────────────────
+hitl: {}
+#
+#  ADD AN ENTRY WHEN: a request has to wait for a human decision.
+#  WHY: the human-intervention rate and the waiting time are the HITL KPIs. The span
+#  is designed for approvals that take hours: it is opened without blocking the
+#  caller and closed when the decision arrives.
+#
+#  TWO MODES — pick one:
+#    ticket mode (default)  the decorated function CREATES the request and returns a
+#                           ticket id; the span stays open until your code calls
+#                           gernas.complete_hitl(ticket_id, "approved")
+#    wait mode              the decorated function WAITS for the decision itself and
+#                           returns it; set hitl_outcome: {from_result: decision}
+#
+#  key                REQ?      DEFAULT IF OMITTED              WHAT IT IS / WHY
+#  hitl_action:        OPTIONAL  the entry name                  what is being approved
+#  hitl_ticket_id:     OPTIONAL  the result's ticket_id / id /    the ticket that links the open
+#                                the result itself                span to the later decision
+#  hitl_outcome:       OPTIONAL  not recorded (ticket mode)       approved | rejected | changed |
+#                                                               timed_out — required in wait mode
+#  hitl_approver_role:  OPTIONAL  not recorded                     the approver ROLE, never a person
+#  timeout_s:          OPTIONAL  none (no timeout)                seconds before the approval closes
+#                                                               as timed_out
+#
+#  SET BY SDK (never write): the wait time (the span duration) and error_category.
+#
+#  EXAMPLE:
+#    credit_limit_override:
+#      hitl_action: credit_limit_override
+#      hitl_approver_role: credit_officer
+#      timeout_s: 86400
+#      hitl_ticket_id: {from_result: ticket_id}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  WORKED EXAMPLE — a Service Bus worker with agents, tools and a retriever
+# ═══════════════════════════════════════════════════════════════════════════════
+#  What a real file looks like (lc-workability, abbreviated). Copy the SHAPE, not the
+#  names. Everything below is a comment so it does not affect this template.
+#
+#    schema_version: 1
+#
+#    application:
+#      service_name: lc-workability
+#      application_id: trade-document-processing
+#      use_case_id: UC-LC-WORKABILITY
+#      business_domain: trade_finance
+#      environment: ${GERNAS_ENVIRONMENT:-dev}
+#
+#    export:
+#      exporter: otlp
+#      otlp_transport: http
+#      otlp_endpoint: http://gernas-otel-agent.gernas-telemetry.svc.cluster.local:4318
+#
+#    auto:
+#      llm_clients: [azure_openai]       # every chat.completions.create -> llm.call
+#      threads: true                      # ThreadPoolExecutor work stays in the trace
+#      http_clients: [httpx, requests]    # outgoing HTTP carries traceparent
+#
+#    use_cases:
+#      handle_message:                    # the Service Bus handler
+#        transaction_id: {from_arg: message.transactionId}
+#        request_type: {from_arg: message.request_data.requested_process}
+#        context_from: {from_arg: application_properties}
+#
+#    context:
+#      process:                           # learns channel/user; no span
+#        transaction_id: {from_arg: txn_id}
+#        channel: {from_arg: channel}
+#        user_id: {from_arg: user_id}
+#
+#    agents:
+#      lc_compliance:                     # @gernas.trace("lc_compliance")
+#        agent_type: worker
+#        failed_when: {field: agent_run_status, equals: false}
+#      lc_report_generation:              # the orchestrator
+#        agent_type: orchestrator
+#
+#    tools:
+#      appian_callback_post:
+#        tool_type: api
+#        dependency: appian
+#        failed_when: {field: status_code, gte: 500}
+#      cosmos_trade_checklist_read:
+#        tool_type: database
+#        dependency: azure_cosmos
+#      azure_blob_document_read:
+#        tool_type: api
+#        dependency: azure_blob_storage
+#
+#    retrievers:
+#      lc_dense_retrieval:
+#        index_id: assab_trade_std_docs_index_ver4
+#        retrieval_strategy: vector
+#        top_k: 5
+#        score_field: similarity_score
+#        id_field: id
+#
+#    embeddings:
+#      lc_text_embedding:
+#        provider: azure_openai
+#        model_id: text-embedding-ada-002
+#
+#  The matching code — note that the file name and the decorator name must agree:
+#
+#    @gernas.trace                              # -> entry "handle_message"
+#    def handle_message(message, tokenizer, application_properties=None): ...
+#
+#    class ComplianceAgent:
+#        @gernas.trace("lc_compliance")         # -> entry "lc_compliance"
+#        def run(self, event): ...              #    (not "run", not "ComplianceAgent.run")
+#
+#    @gernas.trace                              # -> entry "ComplianceAgent.run"
+#    def ...                                    #    (methods may also use Class.method)
+#
+#  A name in the file matches EITHER the function name (or Class.method) OR the
+#  argument you passed to @gernas.trace("..."). Nothing else.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  WHEN IT IS WRONG — symptom, cause, fix
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+#  "… is not in gernas.yaml … it would run untraced"
+#        The decorated name and the entry name differ. Rename the entry to the
+#        function name or to the @gernas.trace("...") argument.
+#
+#  every function warns, no spans at all
+#        The SDK did not find the file. Run the process from the folder that holds
+#        gernas.yaml, or set GERNAS_CONFIG_PATH.
+#
+#  "telemetry is off — Invalid Gernas config"
+#        The file itself is invalid. Run: gernas config validate gernas.yaml
+#        Every problem is reported together.
+#
+#  "declared but never used"
+#        An entry has no matching @gernas.trace. Delete it, or decorate the function.
+#        (This is a warning, not an error — but it means the file is drifting.)
+#
+#  a span is missing an attribute
+#        That key is not in the entry. Run: gernas config explain <name> — it shows
+#        every value and where it comes from (file, request, SDK, or the call).
+#
+#  two spans for one call
+#        You decorated something an adapter already traces (a LangGraph node, a
+#        LangChain tool, a MAF function). Remove the decorator, or pass
+#        trace_tools=False to the adapter.
+#
+#  a REQUIRED key is missing
+#        The function runs untraced with one warning. Add agent_type / provider /
+#        step_type / memory_operation / policy_id / safety_category.
+#
+#  the file is refused
+#        It contains a secret (api_key, token, password, secret, connection_string,
+#        private_key). Move it to an environment variable.
+#
+#  GERNAS_STRICT=true turns every warning above into an error — use it in CI so a
+#  misconfigured name fails the build instead of silently producing no telemetry.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+#  CHECK IT
+# ═══════════════════════════════════════════════════════════════════════════════
+#    gernas config validate gernas.yaml     the file on its own; every problem at once
+#    gernas config show gernas.yaml         effective values + the kind of every component
+#    gernas config check .                  code + file together (the CI gate)
+#    gernas config explain <name>           exactly what one function will record
+#    gernas doctor                          configuration, Collector reachability,
+#                                           a test span and the context it carries
+#
+#  THE MINIMUM VIABLE FILE — if you add nothing else, this is enough to get traces:
+#
+#    schema_version: 1
+#    application:
+#      service_name: my-service
+#      application_id: my-application
+#      use_case_id: UC-MY-USE-CASE
+#      business_domain: trade_finance
+#      environment: dev
+#    export:
+#      exporter: otlp
+#      otlp_endpoint: http://127.0.0.1:4318
+#      otlp_transport: http
+#
+#  Everything else in this file is detail you add when you need it — one section at a
+#  time, driven by the question "what does this function actually do?".

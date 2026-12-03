@@ -1,0 +1,83 @@
+// GERNAS data plane — Azure Data Explorer tables for the OTel Collector `azuredataexplorer`
+// exporter (otelcol-contrib v0.161.0). OTELTraces, OTELMetrics, and OTELLogs use the
+// exporter's documented schema (exporter/azuredataexplorerexporter/README.md); do not rename columns.
+// OTELCorrelations is a custom table and requires a separate ingestion path.
+//
+// Run once per database, as a database admin:
+//   Dev  : gernas_telemetry_dev
+// (the gateway picks the database up from ADX_DATABASE; see collector/otel-collector-config.yaml)
+
+.create-merge table OTELTraces (
+  TraceID:string,
+  SpanID:string,
+  ParentID:string,
+  SpanName:string,
+  SpanStatus:string,
+  SpanStatusMessage:string,
+  SpanKind:string,
+  StartTime:datetime,
+  EndTime:datetime,
+  ResourceAttributes:dynamic,
+  TraceAttributes:dynamic,
+  Events:dynamic,
+  Links:dynamic)
+
+// Custom correlation records. Standard OTel trace/span relationships belong in OTELTraces.
+.create-merge table OTELCorrelations (
+  Timestamp:datetime,
+  CorrelationID:string,
+  TraceID:string,
+  SpanID:string,
+  ParentID:string,
+  CorrelationType:string,
+  Source:string,
+  Target:string,
+  CorrelationAttributes:dynamic,
+  ResourceAttributes:dynamic)
+
+.create-merge table OTELMetrics (
+  Timestamp:datetime,
+  MetricName:string,
+  MetricType:string,
+  MetricUnit:string,
+  MetricDescription:string,
+  MetricValue:real,
+  Host:string,
+  ResourceAttributes:dynamic,
+  MetricAttributes:dynamic)
+
+.create-merge table OTELLogs (
+  Timestamp:datetime,
+  ObservedTimestamp:datetime,
+  TraceID:string,
+  SpanID:string,
+  SeverityText:string,
+  SeverityNumber:int,
+  Body:string,
+  ResourceAttributes:dynamic,
+  LogsAttributes:dynamic)
+
+// ---------------------------------------------------------------------------
+// Retention and caching.
+//
+// Confirmed values: 45 days hot cache, 730 days total retention (2 years).
+// Hot cache must comfortably exceed the longest workflow (up to 35 days).
+//
+// NOTE: the database was created with hot 7d / retention 31d. Running the two
+// commands below RAISES both, which increases storage cost. That is intended.
+// ---------------------------------------------------------------------------
+
+.alter database gernas_telemetry_dev policy caching hot = 45d
+.alter database gernas_telemetry_dev policy retention softdelete = 730d
+
+// Grant the gateway's workload identity ingest rights. The principal is the
+// ServiceAccount federated in AKS Workload Identity:
+//   system:serviceaccount:gernas-telemetry-ns:sa-otel-gateway
+// Replace <COLLECTOR_CLIENT_ID> and <TENANT_ID> with the values from IT
+// (client id c7a7fb53-468a-4869-a8b7-d478aeb96871).
+//
+// .add database gernas_telemetry_dev ingestors ('aadapp=<COLLECTOR_CLIENT_ID>;<TENANT_ID>') 'otel-gateway'
+//
+// Read access for the team that runs the acceptance queries:
+//
+// .add database gernas_telemetry_dev viewers ('aadgroup=<GERNAS-TELEMETRY-READERS-GROUP-OBJECT-ID>') 'gernas-telemetry-readers'

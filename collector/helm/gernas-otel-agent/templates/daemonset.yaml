@@ -1,0 +1,147 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "gernas-otel-agent.fullname" . }}
+  namespace: {{ include "gernas-otel-agent.namespace" . }}
+  labels:
+    {{- include "gernas-otel-agent.labels" . | nindent 4 }}
+spec:
+  revisionHistoryLimit: 3
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 10%
+  selector:
+    matchLabels:
+      {{- include "gernas-otel-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gernas-otel-agent.labels" . | nindent 8 }}
+        # spec.selector is a strict subset of the pod labels; without this the API
+        # server rejects the object: "selector does not match template labels".
+        {{- include "gernas-otel-agent.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Rolls the pods when the collector config changes: the collector reads its
+        # config once at startup.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.priorityClass.enabled }}
+      priorityClassName: {{ .Values.priorityClass.name }}
+      {{- end }}
+      # Every node, including tainted ones: a node without an agent is a node whose
+      # producers silently drop their telemetry.
+      tolerations:
+        - operator: Exists
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001          # required to write the queue to the hostPath volume
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: otel-collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--config=/etc/otel/agent-config.yaml"
+            {{- if .Values.caBundle.enabled }}
+            - "--config=/etc/otel/edge-tls-overlay.yaml"
+            {{- end }}
+          ports:
+            - {name: otlp-http, containerPort: 4318, protocol: TCP}
+            - {name: health, containerPort: 13133, protocol: TCP}
+            - {name: metrics, containerPort: 8888, protocol: TCP}
+          env:
+            - name: GERNAS_AGENT_BIND
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: GOMEMLIMIT
+              value: {{ .Values.gomemlimit | quote }}
+            {{- if .Values.caTrust.enabled }}
+            - name: SSL_CERT_DIR
+              value: {{ .Values.caTrust.mountPath | quote }}
+            {{- end }}
+            - name: APIM_SUBSCRIPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "gernas-otel-agent.secretName" . }}
+                  key: {{ .Values.apim.existingSecretKey | default "APIM_SUBSCRIPTION_KEY" }}
+                  optional: {{ .Values.apim.secretOptional }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "gernas-otel-agent.fullname" . }}-env
+          readinessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: collector-config
+              mountPath: /etc/otel
+              readOnly: true
+            - name: queue
+              mountPath: {{ .Values.queue.mountPath }}
+            {{- if .Values.caBundle.enabled }}
+            - name: ca-bundle
+              mountPath: {{ .Values.caBundle.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.caTrust.enabled }}
+            - name: fab-ca
+              mountPath: {{ .Values.caTrust.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if .Values.caTrust.enabled }}
+        - name: fab-ca
+          configMap:
+            name: {{ .Values.caTrust.configMapName }}
+            items:
+              - key: {{ .Values.caTrust.key }}
+                path: fab-ca.crt
+        {{- end }}
+        - name: collector-config
+          configMap:
+            name: {{ include "gernas-otel-agent.fullname" . }}-config
+        # emptyDir, capped: a hostPath volume cannot carry a sizeLimit, and an
+        # uncapped queue on a shared node can fill the disk.
+        - name: queue
+          emptyDir:
+            sizeLimit: {{ .Values.queue.emptyDir.sizeLimit }}
+        {{- if .Values.caBundle.enabled }}
+        - name: ca-bundle
+          configMap:
+            name: {{ required "caBundle.configMapName is required when caBundle.enabled" .Values.caBundle.configMapName }}
+            items:
+              - key: {{ .Values.caBundle.key }}
+                path: ca.crt
+        {{- end }}

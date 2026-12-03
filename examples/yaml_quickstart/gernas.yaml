@@ -1,0 +1,53 @@
+# gernas.yaml for examples/yaml_quickstart/app.py — the ONLY telemetry config of the app.
+#
+#   python examples/yaml_quickstart/app.py          (prints spans to the console)
+#   gernas config check examples/yaml_quickstart     (code + this file together)
+#   gernas config explain answer_question --config examples/yaml_quickstart/gernas.yaml
+
+schema_version: 1
+
+application:
+  service_name: ${GERNAS_SERVICE_NAME:-quickstart-api}
+  application_id: ${GERNAS_APPLICATION_ID:-quickstart}
+  use_case_id: ${GERNAS_USE_CASE_ID:-UC-QUICKSTART}
+  business_domain: ${GERNAS_BUSINESS_DOMAIN:-retail_banking}
+  environment: ${GERNAS_ENVIRONMENT:-local}
+
+export:
+  exporter: ${GERNAS_EXPORTER:-console}
+
+# One request = one use case. Values come from the function's arguments.
+use_cases:
+  handle_request:
+    transaction_id: {from_arg: request.id}
+    channel: {from_arg: request.channel}
+    request_type: {from_arg: request.type}
+    outcome: {field: answered, equals: true}
+
+agents:
+  answer_question:
+    agent_type: worker
+    failed_when: {field: ok, equals: false}
+
+guardrails:
+  pii_screen:
+    policy_id: PDPL-IN-001
+    deny_when: {field: has_pii, equals: true}
+
+retrievers:
+  search_products:
+    index_id: products-v3
+    retrieval_strategy: hybrid
+    score_field: relevance
+    id_field: doc_id
+
+tools:
+  fetch_customer:
+    tool_type: api
+    dependency: core-banking
+    failed_when: {field: status_code, gte: 500}
+
+llms:
+  call_model:
+    provider: azure_openai
+    model_id: gpt-4o

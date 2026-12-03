@@ -1,0 +1,12 @@
+# MERGED ON TOP of agent-config.yaml when caBundle.enabled=true.
+#
+# Only needed where the agent talks HTTPS to APIM or the App Gateway, i.e. in
+# clusters outside AURA. In-cluster phase 1 is plain HTTP to the gateway Service.
+#
+# insecure_skip_verify is set false explicitly: the collector merges maps across
+# --config files, so leaving it unset keeps the base file's value and ignores ca_file.
+exporters:
+  otlphttp/edge:
+    tls:
+      ca_file: /etc/otel-ca/ca.crt
+      insecure_skip_verify: false

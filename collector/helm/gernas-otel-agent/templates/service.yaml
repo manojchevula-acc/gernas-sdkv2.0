@@ -1,0 +1,20 @@
+{{/*
+ClusterIP only. internalTrafficPolicy: Local pins a producer pod to the agent on its own
+node, which is the whole point of the tier: no cross-node hop inside the application
+cluster. The cost is explicit - if the agent is not Ready on a node, producers there get
+connection refused and drop, so the agent carries a PriorityClass and a per-node alert.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gernas-otel-agent.fullname" . }}
+  namespace: {{ include "gernas-otel-agent.namespace" . }}
+  labels:
+    {{- include "gernas-otel-agent.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "gernas-otel-agent.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: otlp-http, port: 4318, targetPort: otlp-http, protocol: TCP}

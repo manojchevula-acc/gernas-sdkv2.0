@@ -1,0 +1,9 @@
+domain: cost
+blueprint: true
+owner: FinOps
+brief: Directly metered consumption of a model / embedding call. estimated_cost is in the rate-card currency (AED for FAB).
+fields:
+  - {name: TOKEN_INPUT, key: gernas.token_input, type: int, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-017, brief: Input (prompt / context) tokens, example: 1840}
+  - {name: TOKEN_OUTPUT, key: gernas.token_output, type: int, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-017, brief: Output (completion) tokens, example: 260}
+  - {name: COMPUTE_UNITS, key: gernas.compute_units, type: double, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-017, brief: Compute units consumed (set by the caller when metered), example: 1.0}
+  - {name: ESTIMATED_COST, key: gernas.estimated_cost, type: double, required: conditional, sensitivity: internal, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-017, brief: Estimated cost from the rate card (GERNAS_RATE_CARD_PATH), example: 0.0265}

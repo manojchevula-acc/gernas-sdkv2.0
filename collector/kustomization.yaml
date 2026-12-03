@@ -1,0 +1,42 @@
+# GERNAS OTel gateway on AKS.  kubectl apply -k gernas-sdk/collector/
+#
+# Prerequisites (docs/gernas-sdk-guide.html#pipeline):
+#   - namespace gernas-telemetry-ns exists
+#   - secret nexus-pull-secret exists in that namespace
+#   - federated credential for system:serviceaccount:gernas-telemetry-ns:sa-otel-gateway
+#   - ADX database + tables (adx/create-tables.kql)
+#   - secret otel-gateway-secrets with OPIK_API_KEY
+#
+# The Helm chart under helm/gernas-otel-gateway is what IT deploys; this
+# kustomization stays as the developer / break-glass path and as the input
+# the chart's manifests are kept in step with.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gernas-telemetry-ns
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: gernas
+      gernas.bankfab.com/managed-by: telemetry
+resources:
+  - k8s/serviceaccount.yaml
+  - k8s/statefulset.yaml
+  - k8s/service.yaml
+  - k8s/poddisruptionbudget.yaml
+  - k8s/networkpolicy.yaml
+configMapGenerator:
+  # The exact file validated with `otelcol-contrib validate` — single source of truth.
+  # kustomize adds a hash suffix to the name, which is what rolls the pods
+  # (the collector only reads its config at startup).
+  - name: otel-gateway-config
+    files:
+      - otel-collector-config.yaml
+  # Non-secret, per-environment settings. Override per environment with an overlay.
+  - name: otel-gateway-env
+    literals:
+      - ADX_CLUSTER_URI=https://<adx-cluster>.<region>.kusto.windows.net
+      - ADX_DATABASE=gernas_telemetry_dev
+      - OPIK_OTLP_ENDPOINT=https://llmobservabilitynpr.gernas.bankfab.com/api/v1/private/otel
+      - OPIK_WORKSPACE=default
+      - OPIK_PROJECT_NAME=gernas-cluster-telemetry-nonprod
+      - GERNAS_OPIK_SAMPLE_PERCENT=100
+      - GERNAS_BASELINE_SAMPLE_PERCENT=100

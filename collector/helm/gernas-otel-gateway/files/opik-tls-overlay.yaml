@@ -1,0 +1,13 @@
+# MERGED ON TOP of otel-collector-config.yaml when opik.tls.useCaBundle=true.
+#
+# Replaces the Opik exporter's trust settings: the FAB CA bundle from the ConfigMap
+# instead of insecure_skip_verify. The file name is always ca.crt - the chart maps the
+# ConfigMap key onto that name, so the key can be called anything.
+#
+# insecure_skip_verify MUST be set false explicitly: the collector merges maps across
+# --config files, so leaving it unset keeps the base file's `true` and ignores ca_file.
+exporters:
+  otlphttp/opik:
+    tls:
+      ca_file: /etc/otel-ca/ca.crt
+      insecure_skip_verify: false

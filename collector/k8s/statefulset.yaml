@@ -1,0 +1,144 @@
+# =====================================================================
+# GERNAS OTel gateway -- StatefulSet (nonprod).
+#
+# Replaces the previous Deployment. The gateway now runs as a
+# StatefulSet so each replica keeps its own persistent export queue
+# (file_storage) on a dedicated PVC, and so the pods get stable
+# identities across restarts (otlp-gateway-0/1/2).
+#
+# Conventions taken from the IT handover (19 Nov):
+#   namespace      gernas-telemetry-ns
+#   serviceaccount sa-otel-gateway
+#   replicas       3, one per availability zone
+#   node pool      auranp256
+#   storage        managed-csi-premium-zrs-retain, 8 Gi per replica
+#   image          nexus.bankfab.com:5000/...:0.161.0 + nexus-pull-secret
+#
+# The collector reads its configuration ONCE at startup. A ConfigMap
+# change alone does not restart the pods -- kustomize changes the
+# generated ConfigMap name (hash suffix) which does.
+# =====================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: otel-gateway
+  namespace: gernas-telemetry-ns
+  labels:
+    app: otel-gateway
+    app.kubernetes.io/name: otel-gateway
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/part-of: gernas
+    gernas.bankfab.com/managed-by: telemetry
+spec:
+  serviceName: otel-gateway-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-gateway
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app: otel-gateway
+        app.kubernetes.io/name: otel-gateway
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/part-of: gernas
+        azure.workload.identity/use: "true"   # injects AZURE_CLIENT_ID / TENANT_ID / token file
+    spec:
+      serviceAccountName: sa-otel-gateway
+      imagePullSecrets:
+        - name: nexus-pull-secret
+      # Let the batch processor and the file-backed queues drain on SIGTERM.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        # Required so the collector can write its queue to the PVC.
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        agentpool: auranp256
+      # Add the pool toleration once IT confirms the taint on auranp256:
+      # tolerations:
+      #   - key: "<taint-key>"
+      #     operator: Equal
+      #     value: "<taint-value>"
+      #     effect: NoSchedule
+      topologySpreadConstraints:
+        # One replica per availability zone where the cluster has three.
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-gateway
+              app.kubernetes.io/component: gateway
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-gateway
+              app.kubernetes.io/component: gateway
+      containers:
+        - name: otel-collector
+          image: nexus.bankfab.com:5000/otel/opentelemetry-collector-contrib:0.161.0
+          imagePullPolicy: IfNotPresent
+          args: ["--config=/etc/otel/otel-collector-config.yaml"]
+          ports:
+            - {name: otlp-grpc, containerPort: 4317, protocol: TCP}
+            - {name: otlp-http, containerPort: 4318, protocol: TCP}
+            - {name: health, containerPort: 13133, protocol: TCP}
+            - {name: metrics, containerPort: 8888, protocol: TCP}
+          env:
+            # Bind to the pod IP so the headless Service resolves each replica.
+            - name: GERNAS_COLLECTOR_BIND
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: GOMEMLIMIT
+              value: "800MiB"     # keep Go GC below the 1Gi container limit
+          envFrom:
+            - configMapRef: {name: otel-gateway-env}
+            - secretRef: {name: otel-gateway-secrets}   # OPIK_API_KEY
+          readinessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: collector-config, mountPath: /etc/otel, readOnly: true}
+            - {name: queue, mountPath: /var/lib/otelcol}
+      volumes:
+        - name: collector-config
+          configMap:
+            name: otel-gateway-config
+  volumeClaimTemplates:
+    - metadata:
+        name: queue
+        labels:
+          app: otel-gateway
+          app.kubernetes.io/name: otel-gateway
+          gernas.bankfab.com/managed-by: telemetry
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: managed-csi-premium-zrs-retain
+        resources:
+          requests:
+            storage: 8Gi
