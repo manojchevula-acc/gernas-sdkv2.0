@@ -70,13 +70,47 @@ def test_a_complete_setup_covers_every_area(tmp_path):
     assert len(report.covered) == 11
 
 
+AGENTIC_CODE = """\
+import requests
+from langgraph.graph import StateGraph
+
+
+def search_policies(query):
+    return requests.get("https://search").json()
+
+
+def pii_guard(text):
+    return text
+"""
+
+
 def test_an_empty_setup_names_every_missing_panel(tmp_path):
+    # the code uses an agent framework, HTTP, search and a policy check, so every panel applies
+    (tmp_path / "app.py").write_text(AGENTIC_CODE, encoding="utf-8")
     report = coverage.analyse(str(_write(tmp_path, MINIMAL)), str(tmp_path))
     statuses = _statuses(report)
     for key in ("use_case", "transaction", "agent", "llm", "tool", "retrieval", "guardrail", "outcome"):
         assert statuses[key] == coverage.MISSING, key
     assert statuses["identity"] == coverage.OK
     assert statuses["cost"] == coverage.NA
+
+
+def test_a_panel_the_code_has_no_sign_of_is_not_applicable(tmp_path):
+    (tmp_path / "job.py").write_text("def run_batch():\n    return 1\n", encoding="utf-8")
+    statuses = _statuses(coverage.analyse(str(_write(tmp_path, MINIMAL)), str(tmp_path)))
+    for key in ("agent", "tool", "retrieval", "guardrail"):
+        assert statuses[key] == coverage.NA, key
+    assert statuses["use_case"] == coverage.MISSING  # a root span always applies
+
+
+def test_a_generated_default_identity_is_partial(tmp_path):
+    text = MINIMAL.replace(
+        "  business_domain: trade_finance", "  business_domain: trade_finance   # default — confirm with the platform team"
+    )
+    report = coverage.analyse(str(_write(tmp_path, text)), str(tmp_path))
+    identity = next(area for area in report.areas if area.key == "identity")
+    assert identity.status == coverage.PARTIAL
+    assert "business_domain" in identity.detail and "default" in identity.detail
 
 
 def test_a_placeholder_identity_is_partial(tmp_path):
@@ -155,11 +189,11 @@ def test_no_config_is_reported_plainly(tmp_path, capsys):
     assert "no gernas.yaml found" in capsys.readouterr().err
 
 
-def test_menu_option_four_runs_the_coverage_report(monkeypatch, tmp_path):
+def test_menu_option_six_runs_the_coverage_report(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     calls: list[list[str]] = []
     monkeypatch.setattr("gernas.cli.coverage.main", lambda argv=None: calls.append(list(argv or [])) or 0)
-    answers = iter(["4", "0"])
+    answers = iter(["6", "0"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert menu.main([]) == 0
     assert calls == [[]]

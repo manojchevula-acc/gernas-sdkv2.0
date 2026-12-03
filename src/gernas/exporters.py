@@ -102,6 +102,9 @@ def _opik_trace_url(cfg: GernasConfig) -> str:
     return f"{base}/api/v1/private/otel/v1/traces"
 
 
+_truststore_warned = False
+
+
 def _enable_windows_truststore() -> None:
     """Verify TLS against the OS trust store on Windows.
 
@@ -113,11 +116,15 @@ def _enable_windows_truststore() -> None:
     Every OTLP exporter calls this, not just the Opik one: the APIM edge is signed
     by the same chain. Idempotent, and a no-op off Windows.
     """
+    global _truststore_warned
     if sys.platform != "win32":
         return
     try:
         import truststore
     except ImportError:  # pragma: no cover - Windows without the optional dependency
+        if _truststore_warned:  # every exporter calls this; once per process is enough
+            return
+        _truststore_warned = True
         _log.warning(
             "truststore is not installed; TLS will verify against certifi only. "
             "Install truststore or set REQUESTS_CA_BUNDLE to a bundle containing the FAB CA."

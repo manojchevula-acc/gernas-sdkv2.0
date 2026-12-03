@@ -602,33 +602,53 @@
   "menu_items": [
     [
       "1",
-      "Set up telemetry for this project",
-      "a few questions, then gernas.yaml"
+      "Create gernas.yaml",
+      "a few questions \u2014 framework and model SDK are read from your code"
     ],
     [
       "2",
+      "Instrument your code",
+      "adapter + @gernas.trace on the request roots; diff first"
+    ],
+    [
+      "3",
+      "Sync gernas.yaml with your code",
+      "add decorated functions that are not listed yet"
+    ],
+    [
+      "4",
       "Check my setup",
       "code + gernas.yaml together"
     ],
     [
-      "3",
-      "Add editor autocomplete",
-      "schema + $schema line"
-    ],
-    [
-      "4",
-      "What am I missing for dashboards?",
-      "gap report, written to coverage-report.md"
-    ],
-    [
       "5",
-      "Add @gernas.trace to my code",
-      "shows a diff, asks first"
+      "Run a test and see the spans",
+      "one test span, and where it landed"
     ],
     [
       "6",
-      "Test the connection",
-      "configuration, Collector, test span"
+      "What is missing for dashboards?",
+      "gap report, written to coverage-report.md"
+    ],
+    [
+      "7",
+      "Go live: send telemetry to AKS",
+      "switch the exporter to the Collector or APIM"
+    ],
+    [
+      "g",
+      "How does instrumentation work?",
+      "the guide for your framework \u2014 read this first"
+    ],
+    [
+      "e",
+      "Explain what one function records",
+      "span, values and where each comes from"
+    ],
+    [
+      "a",
+      "Editor autocomplete for gernas.yaml",
+      "schema + $schema line"
     ],
     [
       "0",
@@ -640,6 +660,7 @@
     "check",
     "coverage",
     "explain",
+    "export",
     "schema",
     "show",
     "validate"

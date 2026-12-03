@@ -1,8 +1,10 @@
 """``gernas`` — the guided menu shown when the command runs with no arguments.
 
 The SDK is installed from a package index, so a developer may never see the README.
-This menu is the entry point that makes the six things worth doing discoverable: it reads
-the project's ``gernas.yaml``, shows its state, and offers the next useful action.
+This menu is the README: a checklist of the seven onboarding steps, each marked done or
+not from the project's real state (the code and ``gernas.yaml``), with the next step
+pre-selected — pressing Enter always does the next useful thing. ``g`` prints the
+instrumentation guide for the framework found in the code.
 
 It is a front-end only. Every action calls the same ``main()`` as ``gernas <command>``,
 so the menu cannot behave differently from the command line. Nothing is written without
@@ -14,23 +16,16 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable
+from typing import Any
 
-#: menu choice -> (label, what it does). The order is the order shown to the user.
-_ITEMS: tuple[tuple[str, str, str], ...] = (
-    ("1", "Set up telemetry for this project", "a few questions, then gernas.yaml"),
-    ("2", "Check my setup", "code + gernas.yaml together"),
-    ("3", "Add editor autocomplete", "schema + $schema line"),
-    ("4", "What am I missing for dashboards?", "gap report, written to coverage-report.md"),
-    ("5", "Add @gernas.trace to my code", "shows a diff, asks first"),
-    ("6", "Test the connection", "configuration, Collector, test span"),
-    ("0", "Quit", ""),
-)
+_QUIT = {"0", "q", "quit", "exit"}
 
-_QUIT = {"", "0", "q", "quit", "exit"}
+#: steps the owner has completed in this session (the ones a file cannot show)
+_session: set[str] = set()
 
 
-def _ask(prompt: str) -> str:
-    """Read one line. EOF returns an empty string (the caller treats it as quit).
+def _ask(prompt: str) -> str | None:
+    """Read one line. EOF returns ``None`` (the caller treats it as quit).
 
     Ctrl-C is deliberately left to the loop, which reports it and exits cleanly.
     """
@@ -38,12 +33,12 @@ def _ask(prompt: str) -> str:
         return input(prompt).strip()
     except (EOFError, StopIteration):  # no more input: treat as quit
         print()
-        return ""
+        return None
 
 
 def _confirm(question: str) -> bool:
     """Yes/no question; anything other than an explicit yes is a no."""
-    return _ask(f"  {question} [y/N]: ").lower() in {"y", "yes"}
+    return (_ask(f"  {question} [y/N]: ") or "").lower() in {"y", "yes"}
 
 
 def _config_path() -> str | None:
@@ -55,37 +50,176 @@ def _config_path() -> str | None:
         return None
 
 
-def _status() -> list[str]:
-    """Two lines describing the project, read without starting the SDK or writing anything."""
-    from gernas._version import __version__
+def _state() -> dict[str, Any]:
+    """Everything the checklist shows, read without starting the SDK or writing anything."""
     from gernas.settings import load, validate
 
-    path = _config_path()
-    lines = [f"  gernas {__version__} · {os.getcwd()}"]
-    if path is None:
-        lines.append("  gernas.yaml: not found — choose 1 to create one")
-        return lines
-    problems = validate(path)
-    if problems:
-        lines.append(f"  gernas.yaml: found ({path}) · {len(problems)} problem(s) — choose 2 to see them")
-        return lines
+    state: dict[str, Any] = {
+        "path": _config_path(),
+        "problems": [],
+        "project": None,
+        "exporter": None,
+        "missing": [],
+        "errors": None,
+        "todo": [],
+    }
     try:
-        exporter = (load(path).export or {}).get("exporter") or os.environ.get("GERNAS_EXPORTER") or "otlp"
+        from gernas.cli.guide import plan
+        from gernas.cli.project import detect
+
+        state["project"] = detect(".")
+        state["todo"] = plan(state["project"])
+    except Exception:  # noqa: BLE001 - a project the scanner cannot read still gets a menu
+        pass
+    path = state["path"]
+    if path is None:
+        return state
+    try:
+        state["problems"] = validate(path)
+    except Exception as exc:  # noqa: BLE001
+        state["problems"] = [str(exc)]
+    if state["problems"]:
+        return state
+    try:
+        exporter = (load(path).export or {}).get("exporter")
     except Exception:  # noqa: BLE001 - a broken file is reported by validate() above
-        exporter = os.environ.get("GERNAS_EXPORTER") or "otlp"
-    enabled = os.environ.get("GERNAS_ENABLED", "").strip().lower() != "false"
-    state = "ON" if enabled else "OFF"
-    lines.append(f"  gernas.yaml: found ({path}) · valid · exporter {exporter} · telemetry {state}")
+        exporter = None
+    state["exporter"] = str(os.environ.get("GERNAS_EXPORTER") or exporter or "otlp").lower()
+    try:
+        from gernas.cli.config import check
+        from gernas.cli.sync import missing
+
+        state["missing"] = missing(path, ".")
+        state["errors"] = check(".", path)["errors"]
+    except Exception:  # noqa: BLE001
+        pass
+    return state
+
+
+def _steps(state: dict[str, Any]) -> list[tuple[str, str, bool, str]]:
+    """``(key, label, done, detail)`` for the seven steps, in order."""
+    path, problems, exporter = state["path"], state["problems"], state["exporter"]
+    has_file = path is not None and not problems
+    if path is None:
+        first = (False, "a few questions — framework and model SDK are read from your code")
+    elif problems:
+        first = (False, f"{len(problems)} problem(s) in gernas.yaml — choose 4 to see them")
+    else:
+        first = (True, f"{os.path.basename(path)} · exporter {exporter}")
+
+    todo = state["todo"]
+    second = (not todo and has_file, "; ".join(todo[:2]) if todo else "adapter and request roots in place")
+
+    gap = state["missing"]
+    if not has_file:
+        third = (False, "after step 2: list the decorated functions in gernas.yaml")
+    elif gap:
+        third = (False, f"{len(gap)} decorated function(s) not in gernas.yaml: " + ", ".join(g[0] for g in gap[:3]))
+    else:
+        third = (not todo, "every decorated function is listed")
+
+    errors = state["errors"]
+    if errors is None:
+        fourth = (False, "code + gernas.yaml together")
+    elif errors:
+        fourth = (False, f"{len(errors)} error(s) — choose 4 to see them")
+    else:
+        fourth = (True, "passes")
+
+    live = exporter == "otlp"
+    seventh = (
+        live,
+        "exporter otlp — telemetry goes to the Collector"
+        if live
+        else f"switch the exporter from {exporter or 'jsonl'} to the AKS Collector or APIM",
+    )
+    return [
+        ("1", "Create gernas.yaml", *first),
+        ("2", "Instrument your code", *second),
+        ("3", "Sync gernas.yaml with your code", *third),
+        ("4", "Check my setup", *fourth),
+        ("5", "Run a test and see the spans", "5" in _session, "one test span, and where it landed"),
+        ("6", "What is missing for dashboards?", "6" in _session, "gap report, written to coverage-report.md"),
+        ("7", "Go live: send telemetry to AKS", *seventh),
+    ]
+
+
+_EXTRAS: tuple[tuple[str, str, str], ...] = (
+    ("g", "How does instrumentation work?", "the guide for your framework — read this first"),
+    ("e", "Explain what one function records", "span, values and where each comes from"),
+    ("a", "Editor autocomplete for gernas.yaml", "schema + $schema line"),
+    ("0", "Quit", ""),
+)
+
+
+#: every choice, in the order shown, with what it does when nothing is known about the
+#: project yet — the frozen contract (tests/contract) records this table
+_ITEMS: tuple[tuple[str, str, str], ...] = (
+    ("1", "Create gernas.yaml", "a few questions — framework and model SDK are read from your code"),
+    ("2", "Instrument your code", "adapter + @gernas.trace on the request roots; diff first"),
+    ("3", "Sync gernas.yaml with your code", "add decorated functions that are not listed yet"),
+    ("4", "Check my setup", "code + gernas.yaml together"),
+    ("5", "Run a test and see the spans", "one test span, and where it landed"),
+    ("6", "What is missing for dashboards?", "gap report, written to coverage-report.md"),
+    ("7", "Go live: send telemetry to AKS", "switch the exporter to the Collector or APIM"),
+    *_EXTRAS,
+)
+
+
+def _next(steps: list[tuple[str, str, bool, str]]) -> str:
+    for key, _label, done, _detail in steps:
+        if not done:
+            return key
+    return "0"
+
+
+def _header(state: dict[str, Any]) -> list[str]:
+    from gernas._version import __version__
+
+    project = state["project"]
+    seen = ", ".join(project.labels) if project is not None and project.labels else "plain Python"
+    models = ", ".join(project.llm_clients) if project is not None and project.llm_clients else "none found"
+    lines = [f"  gernas {__version__} · {os.path.basename(os.getcwd()) or os.getcwd()} · {seen} · model SDK {models}"]
+    path = state["path"]
+    if path is None:
+        lines.append("  gernas.yaml: not found — step 1 creates it")
+    elif state["problems"]:
+        lines.append(f"  gernas.yaml: {len(state['problems'])} problem(s) — choose 4 to see them")
+    else:
+        enabled = os.environ.get("GERNAS_ENABLED", "").strip().lower() != "false"
+        where = os.path.relpath(path) if not os.path.relpath(path).startswith("..") else path
+        lines.append(
+            f"  {where}: valid · exporter {state['exporter']} · telemetry {'ON' if enabled else 'OFF (GERNAS_ENABLED=false)'}"
+        )
     return lines
 
 
-def _print_menu() -> None:
-    for line in _status():
+def _print_menu(state: dict[str, Any] | None = None) -> str:
+    """Print the checklist; return the recommended choice."""
+    state = state if state is not None else _state()
+    steps = _steps(state)
+    recommended = _next(steps)
+    for line in _header(state):
         print(line)
-    print("\n  What do you want to do?\n")
-    for key, label, hint in _ITEMS:
-        print(f"   {key}  {label:<38} {hint}")
+    if state["path"] is None:
+        print("\n  New here? Choose g to read how GERNAS works, or press Enter to start with step 1.")
+    print("\n  Your steps — what do you want to do?\n")
+    for key, label, done, detail in steps:
+        arrow = "->" if key == recommended else "  "
+        mark = "[x]" if done else "[ ]"
+        print(f" {arrow} {key}  {mark} {label:<34} {detail}")
     print()
+    for key, label, hint in _EXTRAS:
+        print(f"    {key}      {label:<34} {hint}")
+    print()
+    return recommended
+
+
+def _need_file() -> str | None:
+    path = _config_path()
+    if path is None:
+        print("  create gernas.yaml first — choose 1")
+    return path
 
 
 def _action_init() -> int:
@@ -94,11 +228,27 @@ def _action_init() -> int:
 
     force = False
     if os.path.exists(DEFAULT_CONFIG_FILE):
-        if not _confirm(f"{DEFAULT_CONFIG_FILE} already exists — overwrite it?"):
-            print("  kept the existing file")
+        if not _confirm(f"{DEFAULT_CONFIG_FILE} already exists — overwrite it? (a backup is kept)"):
+            print("  kept the existing file — step 3 adds new functions to it without overwriting")
             return 0
         force = True
     return int(guided(".", force=force) or 0)
+
+
+def _action_instrument() -> int:
+    from gernas.cli.instrument import main as run
+
+    if _need_file() is None:
+        return 1
+    return int(run(["."]) or 0)
+
+
+def _action_sync() -> int:
+    from gernas.cli.sync import main as run
+
+    if _need_file() is None:
+        return 1
+    return int(run(["."]) or 0)
 
 
 def _action_check() -> int:
@@ -107,8 +257,8 @@ def _action_check() -> int:
     return int(run(["check", "."]) or 0)
 
 
-def _action_schema() -> int:
-    from gernas.cli.schema import main as run
+def _action_doctor() -> int:
+    from gernas.cli.doctor import main as run
 
     return int(run([]) or 0)
 
@@ -119,51 +269,103 @@ def _action_coverage() -> int:
     return int(run([]) or 0)
 
 
-def _action_instrument() -> int:
-    from gernas.cli.instrument import main as run
+def _action_golive() -> int:
+    from gernas.cli.golive import COLLECTOR, apply
 
-    return int(run(["."]) or 0)
+    path = _need_file()
+    if path is None:
+        return 1
+    print("\n  Where should telemetry go?\n")
+    print("   1  AKS — the node's Collector (gernas-otel-agent)")
+    print("   2  APIM edge (outside the cluster)")
+    print("   3  Back to this laptop — logs/telemetry.jsonl")
+    choice = _ask("  Choose [1]: ")
+    if choice is None:
+        return 0
+    choice = choice or "1"
+    if choice == "1":
+        namespace = _ask("  Kubernetes namespace of the Collector [gernas-telemetry]: ") or "gernas-telemetry"
+        return apply(path, "otlp", COLLECTOR.format(namespace=namespace))
+    if choice == "2":
+        endpoint = _ask("  APIM OTLP endpoint (https://<apim>/otlp): ") or ""
+        if not endpoint:
+            print("  no endpoint given — nothing changed")
+            return 0
+        return apply(path, "apim", endpoint)
+    if choice == "3":
+        return apply(path, "jsonl", None)
+    print(f"  {choice!r} is not an option — nothing changed")
+    return 0
 
 
-def _action_doctor() -> int:
-    from gernas.cli.doctor import main as run
+def _action_guide() -> int:
+    from gernas.cli.guide import main as run
+
+    return int(run([]) or 0)
+
+
+def _action_explain() -> int:
+    from gernas.cli.config import main as run
+    from gernas.settings import load
+
+    path = _need_file()
+    if path is None:
+        return 1
+    names = list(load(path).names())
+    if not names:
+        print("  gernas.yaml has no entries yet — steps 2 and 3 add them")
+        return 0
+    print(f"  entries: {', '.join(names[:12])}" + (" …" if len(names) > 12 else ""))
+    name = _ask(f"  Which one? [{names[0]}]: ")
+    if name is None:
+        return 0
+    return int(run(["explain", name or names[0], "--config", path]) or 0)
+
+
+def _action_schema() -> int:
+    from gernas.cli.schema import main as run
 
     return int(run([]) or 0)
 
 
 _ACTIONS: dict[str, Callable[[], int]] = {
     "1": _action_init,
-    "2": _action_check,
-    "3": _action_schema,
-    "4": _action_coverage,
-    "5": _action_instrument,
-    "6": _action_doctor,
+    "2": _action_instrument,
+    "3": _action_sync,
+    "4": _action_check,
+    "5": _action_doctor,
+    "6": _action_coverage,
+    "7": _action_golive,
+    "g": _action_guide,
+    "e": _action_explain,
+    "a": _action_schema,
 }
 
-#: what to suggest after a successful action (keeps the next step visible)
-_NEXT = {
-    "1": "next: 2 — check my setup",
-    "2": "next: 6 — test the connection",
-    "5": "next: 2 — check my setup",
-    "6": "next: 0 — quit; traces go to the configured exporter",
-}
+_LABELS = {key: label for key, label, _hint in _ITEMS}
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the menu until the user quits. Always returns 0 — a menu cannot fail a build."""
     print()
     failures = 0
+    _session.clear()
     while True:
         try:
-            _print_menu()
-            choice = _ask("  Choose [1-6, 0 to quit]: ").lower()
+            recommended = _print_menu()
+            default = f"Enter = {recommended}, " if recommended != "0" else ""
+            answer = _ask(f"  Choose [{default}0 to quit]: ")
+            if answer is None:
+                print("  bye\n")
+                return 0
+            choice = (answer or recommended).lower()
             if choice in _QUIT:
                 print("  bye\n")
                 return 0
             action = _ACTIONS.get(choice)
             if action is None:
-                print(f"  {choice!r} is not an option — pick a number from the list\n")
+                print(f"  {choice!r} is not an option — pick a number or letter from the list\n")
                 continue
+            print(f"\n  == {choice}  {_LABELS.get(choice, '')} ==\n")
             code = action()
             failures = 0
         except BrokenPipeError:  # the reader went away (| head, a closed terminal)
@@ -178,9 +380,16 @@ def main(argv: list[str] | None = None) -> int:
                 print("  stopping after repeated errors\n")
                 return 0
             continue
-        hint = _NEXT.get(choice)
-        if hint and code == 0:
-            print(f"  {hint}")
+        if code == 0 and choice in ("5", "6"):
+            _session.add(choice)
+        try:
+            after = _next(_steps(_state()))
+            if after != "0":
+                print(f"\n  next: {after} — {_LABELS[after]}   (press Enter on the menu)")
+            else:
+                print("\n  every step is done — your service is instrumented and exporting")
+        except Exception:  # noqa: BLE001 - the hint is a convenience
+            pass
         print()
 
 

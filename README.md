@@ -64,25 +64,37 @@ From the root of your project:
 gernas
 ```
 
-Expected (the second line reflects your project):
+Expected (the first lines reflect your project — the framework and model SDK are read
+from the code):
 
 ```text
-  gernas 0.5.0 · C:\work\lc-workability
-  gernas.yaml: not found — choose 1 to create one
+  gernas 0.5.0 · lc-workability · LangGraph, FastAPI · model SDK azure_openai
+  gernas.yaml: not found — step 1 creates it
 
-  What do you want to do?
+  New here? Choose g to read how GERNAS works, or press Enter to start with step 1.
 
-   1  Set up telemetry for this project      a few questions, then gernas.yaml
-   2  Check my setup                         code + gernas.yaml together
-   3  Add editor autocomplete                schema + $schema line
-   4  What am I missing for dashboards?      gap report, written to coverage-report.md
-   5  Add @gernas.trace to my code           shows a diff, asks first
-   6  Test the connection                    configuration, Collector, test span
-   0  Quit
+  Your steps — what do you want to do?
+
+ -> 1  [ ] Create gernas.yaml                 a few questions — framework and model SDK are read from your code
+    2  [ ] Instrument your code               wrap the graph at app/graph.py:22; trace handle_check (POST /check, …)
+    3  [ ] Sync gernas.yaml with your code    after step 2: list the decorated functions in gernas.yaml
+    4  [ ] Check my setup                     code + gernas.yaml together
+    5  [ ] Run a test and see the spans       one test span, and where it landed
+    6  [ ] What is missing for dashboards?    gap report, written to coverage-report.md
+    7  [ ] Go live: send telemetry to AKS     switch the exporter from jsonl to the AKS Collector or APIM
+
+    g      How does instrumentation work?     the guide for your framework — read this first
+    e      Explain what one function records  span, values and where each comes from
+    a      Editor autocomplete for gernas.yaml schema + $schema line
+    0      Quit
 ```
 
-If the output is redirected (CI, a pipe), `gernas` prints the same list as help instead of
-prompting. Use `gernas --menu` to force the menu.
+Each step is ticked from the real state of the code and the file, the arrow marks the next
+one, and **Enter runs it** — pressing Enter repeatedly walks you through the whole set-up.
+`gernas guide` prints the same instrumentation guide outside the menu.
+
+If the output is redirected (CI, a pipe), `gernas` prints the command list as help instead
+of prompting. Use `gernas --menu` to force the menu.
 
 Every command also works directly, which is what scripts and pipelines should use.
 
@@ -126,7 +138,7 @@ Without the menu, for scripts and CI, `gernas init .` scans your `@gernas.trace`
 and writes one entry per function, each marked `# TODO: check`. Prefer a fully commented
 file? `gernas init . --template`.
 
-Want autocomplete and inline validation in your editor? Choose **3** (or run
+Want autocomplete and inline validation in your editor? Choose **a** (or run
 `gernas config schema`): it writes `gernas.schema.json` next to the file and adds one
 `# yaml-language-server: $schema=…` line, once.
 
@@ -171,8 +183,11 @@ Rules:
   **or** the argument you passed to `@gernas.trace("…")`.
 - Put the decorator **under** a FastAPI route decorator, never above it.
 - Decorate entry points, agents and external calls — not small helpers or loop bodies.
-- In a hurry? Choose **5** in the menu (or run `gernas instrument .`): it proposes the
-  decorator for the entry points, shows the diff, and writes only after you say yes.
+- In a hurry? Choose **2** in the menu (or run `gernas instrument .`): it adds the framework
+  adapter where the graph / chain / agent is built and the decorator on every request root
+  (routes, queue handlers, the function `__main__` calls), then offers the calls inside the
+  request. It shows the diff, writes only after you say yes, and then offers **3**
+  (`gernas sync .`) to add the new names to `gernas.yaml`.
 - OpenAI / Azure OpenAI SDK calls, FastAPI requests, threads and Service Bus hops need
   **no decorator**; the SDK already handles them.
 

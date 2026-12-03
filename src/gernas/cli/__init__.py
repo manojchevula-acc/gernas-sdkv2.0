@@ -1,4 +1,4 @@
-"""``gernas`` command-line entry point: the guided menu, then init | config | doctor | conformance."""
+"""``gernas`` command-line entry point: the guided menu, then guide | init | instrument | sync | config | doctor."""
 
 from __future__ import annotations
 
@@ -9,11 +9,15 @@ HELP = (
     "usage: gernas [command] [options]\n\n"
     "  gernas              open the guided menu (what most people want)\n"
     "  gernas --menu       open the menu even when the output is redirected\n\n"
-    "  init          write a starter gernas.yaml from the @gernas.trace functions in the code\n"
+    "  guide         how to instrument this project, step by step (start here)\n"
+    "  init          write gernas.yaml — framework and model SDK detected from the code\n"
+    "  instrument    add @gernas.trace / the framework adapter; shows a diff and asks first\n"
+    "  sync          add decorated functions that are missing from gernas.yaml\n"
     "  config        validate | show | check (code + file) | explain <name> | schema | coverage\n"
-    "  instrument    propose @gernas.trace for entry points; shows a diff and asks first\n"
+    "                | export --to otlp|apim|jsonl (where telemetry goes)\n"
     "  doctor        preflight: configuration, Collector reachability, test span + context\n"
     "  conformance   check exported spans against the GERNAS semantic conventions\n\n"
+    "The steps, in order: init -> instrument -> sync -> config check -> doctor -> config export.\n"
     "Every command also works non-interactively: gernas config check ."
 )
 
@@ -70,6 +74,10 @@ def _main(argv: list[str] | None = None) -> int:
         from gernas.cli.init import main as run
     elif command == "instrument":
         from gernas.cli.instrument import main as run
+    elif command == "sync":
+        from gernas.cli.sync import main as run
+    elif command == "guide":
+        from gernas.cli.guide import main as run
     else:
         print(f"gernas: unknown command {command!r}", file=sys.stderr)
         return 2

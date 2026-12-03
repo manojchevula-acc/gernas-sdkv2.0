@@ -35,7 +35,7 @@ _GUESSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (r"moderat|safety", "content_safety", ("safety_category: harmful_content",)),
     (r"document|ocr|parse|extract", "documents", ("document_type: TODO",)),
     (r"handle|endpoint|entry|request|message|process", "use_cases", ()),
-    (r"api|http|post|get_|fetch|call|read|write|upload|download|db|cosmos|blob|sql|tool", "tools", ("tool_type: api",)),
+    (r"api|http|post|get_|fetch|lookup|call|read|write|upload|download|db|cosmos|blob|sql|tool", "tools", ("tool_type: api",)),
 )
 _TOP_KEY = re.compile(r"^([a-z_]+):")
 _TABLE_ROW = re.compile(r"^#\s{2,}([a-z_]+):\s{2,}(REQUIRED|OPTIONAL)\s{2,}(.*)$")
@@ -264,7 +264,7 @@ def _entry(section: str, name: str, *, active: bool, overrides: dict[str, str] |
     head += (
         "   # the function you decorate, or the name you pass to @gernas.trace"
         if active
-        else "   # EXAMPLE — rename it to your function, then uncomment the block"
+        else "   # EXAMPLE — rename it to your function, then delete the \"# \" on this block"
     )
 
     out = [head if active else "  # " + head.strip()]
@@ -272,7 +272,8 @@ def _entry(section: str, name: str, *, active: bool, overrides: dict[str, str] |
         is_required, _default, what = notes[key]
         label = "REQUIRED" if is_required else "fill if it applies"
         line = f"{body:<{width}} # {label} — {_shorten(what)}"
-        out.append(line if (active and keep) else "  # " + line.strip())
+        # keep the key's indentation inside the comment, so deleting "# " gives valid YAML
+        out.append(line if (active and keep) else "  # " + line[2:].rstrip())
     return out
 
 
@@ -284,15 +285,20 @@ def _component_section(section: str, entries: list[tuple[str, dict[str, str]]]) 
         for name, overrides in entries:
             out += _entry(section, name, active=True, overrides=overrides)
         return out
-    out = ["", *banner, f"{section}: {{}}"]
+    # no "{}" here: uncommenting the example below must be enough to make it live
+    out = ["", *banner, f"{section}:"]
     return out + _entry(section, _EXAMPLE_NAMES[section], active=False)
 
 
-def _by_section(names: list[str]) -> dict[str, list[tuple[str, dict[str, str]]]]:
-    """``section -> [(name, overrides)]`` for the functions the scan found."""
+def _by_section(names: list[str], roots: set[str] | None = None) -> dict[str, list[tuple[str, dict[str, str]]]]:
+    """``section -> [(name, overrides)]`` for the functions the scan found.
+
+    A name in *roots* (a route, a queue handler, the function ``__main__`` calls) is the
+    request root whatever it is called, so it always goes under ``use_cases:``.
+    """
     grouped: dict[str, list[tuple[str, dict[str, str]]]] = {}
     for name in names:
-        section, lines = guess(name)
+        section, lines = ("use_cases", ()) if roots and name in roots else guess(name)
         overrides = {}
         for line in lines:
             key, _, value = line.partition(": ")
@@ -301,13 +307,23 @@ def _by_section(names: list[str]) -> dict[str, list[tuple[str, dict[str, str]]]]
     return grouped
 
 
-def _fill_identity(body: list[str], identity: dict[str, str]) -> list[str]:
-    """Replace the template's example defaults with the answers, keeping the env-var form."""
+#: written after an identity value the owner accepted without typing it
+DEFAULT_MARK = "# default — confirm with the platform team"
+
+
+def _fill_identity(body: list[str], identity: dict[str, str], unconfirmed: set[str] | None = None) -> list[str]:
+    """Replace the template's example defaults with the answers, keeping the env-var form.
+
+    A value in *unconfirmed* was a default nobody typed; it is marked so ``coverage``
+    and a reviewer can see that it still needs the registered value.
+    """
     out: list[str] = []
     for line in body:
         for key, value in identity.items():
             if line.startswith(f"  {key}: ${{"):
                 line = re.sub(r"(\$\{GERNAS_[A-Z_]+:-)[^}]*\}", lambda m, v=value: m.group(1) + v + "}", line)
+                if unconfirmed and key in unconfirmed:
+                    line = f"{line}   {DEFAULT_MARK}"
         out.append(line)
     return out
 
@@ -437,6 +453,8 @@ _PRESETS = {
 
 _CLIENT_KEYS = {name: key for key, name in _CLIENTS.items()}
 
+_EXPORTS_BY_KEY = {key: rest for key, *rest in _EXPORTS}
+
 _EXPORT_NAMES = {"jsonl": "1", "console": "2", "otlp": "3", "apim": "4"}
 
 
@@ -482,6 +500,26 @@ def _slug(project: str) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", project.lower()).strip("-") or "my-service"
 
 
+#: sections a project without an adapter always gets, as a commented example
+_PLAIN_SECTIONS = ("use_cases",)
+
+
+def relevant_sections(project: object | None, adapter: bool) -> set[str]:
+    """Sections worth a commented example in a new file — the rest are listed in one line."""
+    if adapter:
+        return set()
+    wanted = set(_PLAIN_SECTIONS)
+    if project is None:
+        return wanted | {"tools", "retrievers"}
+    if getattr(project, "tool", False):
+        wanted.add("tools")
+    if getattr(project, "retrieval", False):
+        wanted.add("retrievers")
+    if getattr(project, "guardrail", False):
+        wanted.add("guardrails")
+    return wanted
+
+
 def render_profile(
     *,
     project: str,
@@ -491,15 +529,23 @@ def render_profile(
     identity: dict[str, str],
     llm_clients: list[str],
     names: list[str],
+    sections: set[str] | None = None,
+    unconfirmed: set[str] | None = None,
+    roots: set[str] | None = None,
 ) -> str:
-    """The ``gernas.yaml`` for one set of answers, composed from the shipped template."""
+    """The ``gernas.yaml`` for one set of answers, composed from the shipped template.
+
+    Only the sections that have an entry, plus the ones in *sections*, are written; every
+    other section is named in a closing comment with the command that adds it.
+    """
     blocks = template_sections()
     adapter = dict((key, hint) for key, _, hint in _PROFILES)[profile]
     _label, exporter, transport, _endpoint = dict((key, rest) for key, *rest in _EXPORTS)[export]
+    shown = relevant_sections(None, bool(adapter)) if sections is None else set(sections)
 
     out = _header("# Gernas SDK config file — generated by `gernas init` (guided set-up).", stamp=True)
     out += ["", "schema_version: 1"]
-    out += ["", *blocks["application"][0][:3], *_fill_identity(blocks["application"][1], identity)]
+    out += ["", *blocks["application"][0][:3], *_fill_identity(blocks["application"][1], identity, unconfirmed)]
     out += ["", *blocks["export"][0][:3], *_export_block(blocks["export"][1], exporter, transport, endpoint)]
     out += ["", *blocks["auto"][0][:3], *_fill_clients(blocks["auto"][1], llm_clients)]
 
@@ -522,15 +568,25 @@ def render_profile(
                 "# Add one (agents:, tools:, retrievers:, …) only for a call the adapter cannot see.",
             ]
 
-    grouped = _by_section(names)
+    grouped = _by_section(names, roots or set())
+    left_out: list[str] = []
     for section in _component_sections():
-        out += _component_section(section, grouped.get(section, []))
+        if section in grouped or section in shown:
+            out += _component_section(section, grouped.get(section, []))
+        else:
+            left_out.append(section)
 
     if not adapter and not grouped:
         out += [
             "",
-            "# No @gernas.trace functions were found yet. Decorate your entry point, then run",
-            "# `gernas init .` again — or add the entry by hand under use_cases:.",
+            "# No @gernas.trace functions were found yet. Run `gernas instrument .` (menu step 2) to",
+            "# decorate your entry point, then `gernas sync .` (menu step 3) adds its entry here.",
+        ]
+    if left_out:
+        out += [
+            "",
+            "# Other sections you can add when the code needs them: " + ", ".join(left_out) + ".",
+            "# `gernas sync .` adds them for you; `gernas guide yaml` explains each one.",
         ]
     return "\n".join(out) + "\n"
 
@@ -557,24 +613,43 @@ def guided(
     otlp_endpoint: str | None = None,
     yes: bool = False,
 ) -> int:
-    """Write a ``gernas.yaml`` from the answers; ask only for what was not supplied."""
-    from gernas.cli.scan import scan
+    """Write a ``gernas.yaml`` from the answers; ask only for what was not supplied.
 
-    project = os.path.basename(os.path.abspath(source))
+    The defaults come from the code: the framework, the model SDK and the entry points
+    are detected first, so pressing Enter through the questions gives a file that fits.
+    """
+    from gernas.cli.guide import next_steps
+    from gernas.cli.project import detect
+
+    project_name = os.path.basename(os.path.abspath(source))
     output = os.path.join(source, DEFAULT_CONFIG_FILE)
     if os.path.exists(output) and not force:
         print(f"gernas init: {output} already exists (use --force to overwrite)", file=sys.stderr)
         return 1
 
+    found = detect(source)
+    detected_profile = _PRESETS[found.profile]
     given = identity or {}
     if not yes:
         print("\n  Set up telemetry — a few questions, then a file you can read.")
-    profile = _PRESETS[preset] if preset else ("7" if yes else _choose("What does your service run?", _PROFILES, "7"))
+        seen = ", ".join(found.labels) or "no framework (plain Python)"
+        models = ", ".join(found.llm_clients) or "none found"
+        print(f"  Found in your code: {seen} · model SDK: {models} · {len(found.roots)} entry point(s)")
+        print("  Each [default] is what the code shows — press Enter to keep it.")
+    profile = (
+        _PRESETS[preset]
+        if preset
+        else (detected_profile if yes else _choose("What does your service run?", _PROFILES, detected_profile))
+    )
+    if profile not in {key for key, _, _ in _PROFILES}:
+        profile = detected_profile
     export_key = (
         _EXPORT_NAMES[export]
         if export
-        else ("1" if yes else _choose("Where should telemetry go first?", _EXPORTS, "1"))
+        else ("1" if yes else _choose("Where should telemetry go first? (start on this laptop)", _EXPORTS, "1"))
     )
+    if export_key not in _EXPORTS_BY_KEY:
+        export_key = "1"
     endpoint: str | None = None
     if export_key == "3":
         where = namespace or ("gernas-telemetry" if yes else _ask("Kubernetes namespace", "gernas-telemetry"))
@@ -582,11 +657,11 @@ def guided(
     elif export_key == "4":
         endpoint = otlp_endpoint or ("https://<apim>/otlp" if yes else _ask("APIM OTLP endpoint", "https://<apim>/otlp"))
 
-    slug = _slug(project)
+    slug = _slug(project_name)
     defaults = {
         "service_name": slug,
         "application_id": slug,
-        "use_case_id": "UC-" + re.sub(r"[^A-Z0-9]+", "_", project.upper()).strip("_"),
+        "use_case_id": "UC-" + re.sub(r"[^A-Z0-9]+", "_", project_name.upper()).strip("_"),
         "business_domain": "trade_finance",
         "environment": "dev",
     }
@@ -598,33 +673,45 @@ def guided(
         "environment": "environment (local/dev/uat/prod)",
     }
     if not yes:
-        print("\n  Identity — stamped on every span. Ask the platform team for the registered values.")
+        print("\n  Identity — stamped on every span. Ask the platform team for the registered values;")
+        print("  a value you keep as the default is marked in the file so it is not forgotten.")
     identity_out: dict[str, str] = {}
+    unconfirmed: set[str] = set()
     for key, question in questions.items():
         if given.get(key):
             identity_out[key] = given[key]
         elif yes:
             identity_out[key] = defaults[key]
+            unconfirmed.add(key)
         else:
             identity_out[key] = _ask(question, defaults[key])
+            if identity_out[key] == defaults[key]:
+                unconfirmed.add(key)
+    unconfirmed.discard("environment")  # "dev" is a real answer on a laptop
 
+    detected_clients = ",".join(_CLIENT_KEYS[c] for c in found.llm_clients if c in _CLIENT_KEYS) or "0"
     if llm is not None:
         llm_clients = _clients_from_names(llm)
     else:
         if not yes:
             print("\n  Which model SDKs does your code call?  1 azure_openai  2 openai  3 anthropic  4 bedrock  0 none")
-        llm_clients = _clients("1" if yes else _ask("Choose (comma-separated)", "1"))
+            print("  Calls through these SDKs are traced with no code (tokens, latency, model).")
+        llm_clients = _clients(detected_clients if yes else _ask("Choose (comma-separated)", detected_clients))
 
     adapter = dict((key, hint) for key, _, hint in _PROFILES)[profile]
-    names = list(dict.fromkeys(s.explicit_name or s.function for s in scan(source) if s.decorator == "trace"))
+    roots = {r.name for r in found.roots}
+    names = list(dict.fromkeys(s.explicit_name or s.function for s in found.traced if s.decorator == "trace"))
     text = render_profile(
-        project=project,
+        project=project_name,
         profile=profile,
         export=export_key,
         endpoint=endpoint,
         identity=identity_out,
         llm_clients=llm_clients,
         names=names,
+        sections=relevant_sections(found, bool(adapter)),
+        unconfirmed=unconfirmed,
+        roots=roots,
     )
     backup = _backup(output) if force else None
     with open(output, "w", encoding="utf-8") as stream:
@@ -635,16 +722,13 @@ def guided(
     label = dict((key, text) for key, text, _ in _PROFILES)[profile]
     exporter = dict((key, rest[1]) for key, *rest in _EXPORTS)[export_key]
     print(f"\n  created {output}   ({label} · exporter {exporter} · {len(llm_clients)} model client(s))")
-    if adapter:
-        print("  add one line where the graph/agent is built:")
-        print(f"      {adapter}")
-        if names:
-            print(f"  {len(names)} decorated function(s) listed too — the graph itself needs no entry")
-        else:
-            print("  no agents:/tools: entries are needed — add a section only for a call it cannot see")
+    if unconfirmed:
+        print(f"  still the default — confirm with the platform team: {', '.join(sorted(unconfirmed))}")
     for problem in validate(output, environ={}):
         print(f"  TODO {problem}")
-    print("  next: gernas config check .")
+    print()
+    for line in next_steps(found):
+        print(f"  {line}")
     return 0
 
 

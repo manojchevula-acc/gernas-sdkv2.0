@@ -42,7 +42,7 @@ def _removed_decorator(site: Any) -> str:
     where = f" and put {site.display_name!r} under `{section}:` in gernas.yaml" if section else ""
     return (
         f"{site.where}: @gernas.{site.decorator} was removed — use @gernas.trace{where} "
-        f'(or @gernas.trace(kind="{kind}", …) in code); the function cannot be imported until it is changed'
+        f'(or @gernas.trace(kind="{kind}", ...) in code); the function cannot be imported until it is changed'
     )
 #: required attributes the SDK fills in itself when the file does not (name, version, outcome)
 _SDK_DERIVED = {
@@ -93,6 +93,12 @@ def _parser() -> argparse.ArgumentParser:
     coverage.add_argument("--md", help="Markdown output (default: coverage-report.md next to gernas.yaml)")
     coverage.add_argument("--stdout", action="store_true", help="print the Markdown instead of writing a file")
     coverage.add_argument("--strict", action="store_true", help="exit 1 when an area is missing")
+    export = sub.add_parser("export", help="change where telemetry goes (AKS Collector, APIM, laptop)")
+    export.add_argument("--to", required=True, choices=("otlp", "apim", "jsonl", "console"))
+    export.add_argument("--namespace", help="with --to otlp: the Kubernetes namespace of the Collector")
+    export.add_argument("--endpoint", help="with --to apim (or otlp): the OTLP endpoint")
+    export.add_argument("--config", help=f"default: discovered, else ./{DEFAULT_CONFIG_FILE}")
+    export.add_argument("--yes", action="store_true", help="write without asking (CI)")
     return ap
 
 
@@ -174,6 +180,7 @@ def check(source: str, config: str | None = None, *, include_tests: bool = False
         hint = f" (did you mean {close[0]!r}?)" if close else ""
         errors.append(
             f"{site.where}: {site.display_name!r} is not in {os.path.basename(path)}{hint} — it would run untraced"
+            " — run `gernas sync .` to add it"
         )
 
     for name in names:
@@ -195,7 +202,30 @@ def check(source: str, config: str | None = None, *, include_tests: bool = False
         elif catalogue.kind_of(entry) != "use_case":
             warnings.append(f"use_case.entrypoints: {entry!r} — declare it under use_cases: to make it the request root")
 
+    if not [s for s in sites if s.decorator == "trace"] and not _adapter_in(source):
+        # a valid file and no traced code is the most common onboarding mistake: it passes
+        # every other check and produces no spans, so it must not read as PASS
+        errors.append(
+            "nothing in this project is traced yet — no @gernas.trace and no track_langgraph / "
+            "track_langchain / track_agent_framework call. Run `gernas instrument .` (menu step 2), "
+            "or `gernas guide` to see what to add"
+        )
+
     return {"config": path, "errors": errors, "warnings": warnings, "sites": len(sites)}
+
+
+def _adapter_in(source: str) -> bool:
+    """True when the source wraps a graph, chain or agent with a GERNAS adapter."""
+    from gernas.cli.coverage import _adapter_used
+
+    if os.path.isfile(source):
+        try:
+            with open(source, encoding="utf-8", errors="ignore") as stream:
+                text = stream.read()
+        except OSError:
+            return False
+        return any(f"{name}(" in text for name in ("track_langgraph", "track_langchain", "track_agent_framework"))
+    return _adapter_used(source) is not None
 
 
 def explain(name: str, config: str | None = None) -> dict[str, Any]:
@@ -320,6 +350,17 @@ def main(argv: list[str] | None = None) -> int:
                 forwarded += [flag, value]
         if args.stdout:
             forwarded.append("--stdout")
+        return int(run(forwarded) or 0)
+
+    if args.command == "export":
+        from gernas.cli.golive import main as run
+
+        forwarded = ["--to", args.to]
+        for flag, value in (("--namespace", args.namespace), ("--endpoint", args.endpoint), ("--config", args.config)):
+            if value:
+                forwarded += [flag, value]
+        if args.yes:
+            forwarded.append("--yes")
         return int(run(forwarded) or 0)
 
     if args.command == "coverage":

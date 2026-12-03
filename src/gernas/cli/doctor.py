@@ -184,10 +184,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if handle is not None:
         handle.shutdown()
-    return _finish(results, args.json)
+    return _finish(results, args.json, _landed(cfg, run_id.get("id", "")))
 
 
-def _finish(results: list[dict[str, Any]], as_json: bool) -> int:
+def _landed(cfg: Any, run_id: str) -> list[str]:
+    """Where the test span went, and how to see it — the question after every PASS."""
+    exporter = str(cfg.exporter)
+    if exporter == "jsonl":
+        path = os.path.abspath(str(getattr(cfg, "jsonl_path", "") or "logs/telemetry.jsonl"))
+        return [
+            f"The test span was written to {path} — one JSON span per line.",
+            f"Search it for {run_id} to see every attribute the dashboards receive.",
+        ]
+    if exporter == "console":
+        return ["The test span was printed above."]
+    if exporter == "otlp":
+        return [
+            f"The test span went to {cfg.otlp_endpoint}; find it in ADX / Opik by agent_run_id={run_id}.",
+        ]
+    return []
+
+
+def _finish(results: list[dict[str, Any]], as_json: bool, landed: list[str] | None = None) -> int:
     ok = all(r["ok"] for r in results)
     if as_json:
         print(json.dumps({"passed": ok, "checks": results}, indent=2))
@@ -195,6 +213,11 @@ def _finish(results: list[dict[str, Any]], as_json: bool) -> int:
         for r in results:
             print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['check']:<14} {r['detail']}")
         print("RESULT: " + ("PASS" if ok else "FAIL"))
+        if ok:
+            for line in landed or []:
+                print(f"  {line}")
+            print("  This proves the export path. Your own spans appear when the traced code runs —")
+            print("  start the service (or the job) and look in the same place.")
     return 0 if ok else 1
 
 

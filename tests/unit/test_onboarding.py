@@ -1,0 +1,347 @@
+"""The onboarding path end to end: detect -> init -> instrument -> sync -> check -> go live.
+
+A use-case owner installs the SDK from a package index and never sees the README, so
+the CLI has to get them from "nothing traced" to "check passes" on its own. These tests
+walk that path on small, realistic projects.
+"""
+
+from __future__ import annotations
+
+import ast
+
+from gernas import settings
+from gernas.cli import config as config_cli
+from gernas.cli import golive, guide, init, instrument, sync
+from gernas.cli.project import detect
+
+PLAIN = '''\
+"""A batch job."""
+import requests
+from openai import AzureOpenAI
+
+client = AzureOpenAI()
+
+
+def retrieve_policy(query):
+    return []
+
+
+def lookup_customer(customer_id):
+    return requests.get("https://crm").json()
+
+
+def process(item):
+    retrieve_policy(item)
+    return lookup_customer(item)
+
+
+def run_batch():
+    for item in [1]:
+        process(item)
+
+
+if __name__ == "__main__":
+    run_batch()
+'''
+
+GRAPH = '''\
+"""A LangGraph agent."""
+from langgraph.graph import StateGraph, END
+from langchain_openai import AzureChatOpenAI
+
+
+def build_graph():
+    g = StateGraph(dict)
+    g.add_node("n", lambda s: s)
+    g.set_entry_point("n")
+    g.add_edge("n", END)
+    return g.compile()
+'''
+
+API = '''\
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.post("/check")
+async def handle_check(payload: dict) -> dict:
+    return payload
+'''
+
+MAF = '''\
+from agent_framework import ChatAgent
+
+
+def make(client):
+    return ChatAgent(client, name="kyc")
+'''
+
+
+def _plain(tmp_path):
+    (tmp_path / "job.py").write_text(PLAIN, encoding="utf-8")
+    return tmp_path
+
+
+def _graph(tmp_path):
+    (tmp_path / "graph.py").write_text(GRAPH, encoding="utf-8")
+    (tmp_path / "api.py").write_text(API, encoding="utf-8")
+    return tmp_path
+
+
+def _init(tmp_path, preset: str | None = None) -> str:
+    args = [str(tmp_path), "--yes"] + (["--preset", preset] if preset else [])
+    assert init.main(args) == 0
+    return str(tmp_path / "gernas.yaml")
+
+
+# ── detection ─────────────────────────────────────────────────────────────────
+
+
+def test_detect_reads_the_framework_the_model_sdk_and_the_roots(tmp_path):
+    project = detect(_graph(tmp_path))
+    assert project.frameworks == ["langgraph", "langchain", "fastapi"]
+    assert project.profile == "langgraph"
+    assert project.llm_clients == ["azure_openai"]
+    assert [(r.name, r.why) for r in project.roots] == [("handle_check", "POST /check")]
+    (build,) = project.builds
+    assert build.text == "g.compile()" and build.framework == "langgraph"
+
+
+def test_detect_finds_a_batch_job_and_its_main_call(tmp_path):
+    project = detect(_plain(tmp_path))
+    assert project.profile == "batch"
+    assert [(r.name, r.why) for r in project.roots] == [("run_batch", "called from __main__")]
+    assert project.tool and project.retrieval and not project.agentic
+    assert not project.is_traced
+
+
+# ── init ──────────────────────────────────────────────────────────────────────
+
+
+def test_guided_init_takes_its_defaults_from_the_code(tmp_path, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *_: "")  # Enter on every question
+    assert init.guided(str(_graph(tmp_path))) == 0
+    text = (tmp_path / "gernas.yaml").read_text(encoding="utf-8")
+    assert "(guided set-up)" in text and "track_langgraph" in text  # profile 1 was the default
+    assert "llm_clients: [azure_openai]" in text
+    assert settings.validate(tmp_path / "gernas.yaml") == []
+
+
+def test_defaults_nobody_typed_are_marked_for_the_platform_team(tmp_path):
+    text = open(_init(_plain(tmp_path)), encoding="utf-8").read()
+    assert f"business_domain: ${{GERNAS_BUSINESS_DOMAIN:-trade_finance}}   {init.DEFAULT_MARK}" in text
+    assert "environment: ${GERNAS_ENVIRONMENT:-dev}\n" in text  # dev is a real laptop answer
+
+
+def test_the_new_file_only_has_the_sections_the_code_needs(tmp_path):
+    text = open(_init(_plain(tmp_path)), encoding="utf-8").read()
+    body = [line for line in text.splitlines() if not line.startswith("#")]
+    assert "use_cases:" in body and "tools:" in body and "retrievers:" in body
+    assert "hitl:" not in body and "planning:" not in body
+    assert "# Other sections you can add when the code needs them:" in text
+    assert len(text.splitlines()) < 160
+
+
+def test_uncommenting_an_example_gives_a_valid_entry(tmp_path):
+    path = _init(_plain(tmp_path))
+    lines = open(path, encoding="utf-8").read().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("  # handle_message:"))
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("  #   "):
+        end += 1
+    # exactly what the comment says: rename it, then delete the "# " on the block
+    lines[start] = "  run_batch:"
+    lines[start + 1] = lines[start + 1].replace("  # ", "  ", 1).replace("message.transactionId", "item.id")
+    open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    assert settings.validate(path) == []
+    catalogue = settings.load(path)
+    assert catalogue.get("run_batch").values["transaction_id"] == {"from_arg": "item.id"}
+
+
+def test_next_steps_name_this_projects_targets(tmp_path, capsys):
+    _init(_graph(tmp_path))
+    out = capsys.readouterr().out
+    assert "wrap the graph at graph.py:11" in out
+    assert "trace handle_check (POST /check, api.py:" in out
+
+
+# ── check: nothing traced is not a pass ───────────────────────────────────────
+
+
+def test_check_fails_while_nothing_is_traced(tmp_path):
+    path = _init(_plain(tmp_path))
+    report = config_cli.check(str(tmp_path), path)
+    assert any("nothing in this project is traced yet" in e for e in report["errors"])
+
+
+def test_an_adapter_alone_counts_as_traced(tmp_path):
+    path = _init(_graph(tmp_path))
+    graph = tmp_path / "graph.py"
+    graph.write_text(
+        "import gernas\n" + GRAPH.replace("return g.compile()", 'return gernas.track_langgraph(g.compile(), agent_id="a", agent_type="orchestrator")'),
+        encoding="utf-8",
+    )
+    report = config_cli.check(str(tmp_path), path)
+    assert not any("nothing in this project is traced" in e for e in report["errors"])
+
+
+# ── instrument ────────────────────────────────────────────────────────────────
+
+
+def test_instrument_wraps_the_graph_and_traces_the_route(tmp_path):
+    path = _init(_graph(tmp_path))
+    assert instrument.main([str(tmp_path), "--yes"]) == 0
+    graph = (tmp_path / "graph.py").read_text(encoding="utf-8")
+    api = (tmp_path / "api.py").read_text(encoding="utf-8")
+    assert "return gernas.track_langgraph(g.compile(), agent_id=" in graph and "import gernas" in graph
+    lines = api.splitlines()
+    assert lines.index('@app.post("/check")') < lines.index("@gernas.trace")
+    for text in (graph, api):
+        ast.parse(text)
+    # sync ran too: the route is the use case, and check now passes
+    assert settings.load(path).kind_of("handle_check") == "use_case"
+    assert config_cli.check(str(tmp_path), path)["errors"] == []
+
+
+def test_instrument_traces_the_calls_inside_a_plain_request(tmp_path):
+    path = _init(_plain(tmp_path))
+    assert instrument.main([str(tmp_path), "--yes"]) == 0
+    text = (tmp_path / "job.py").read_text(encoding="utf-8")
+    for name in ("run_batch", "retrieve_policy", "lookup_customer"):
+        assert f"@gernas.trace\ndef {name}" in text, name
+    catalogue = settings.load(path)
+    assert catalogue.kind_of("run_batch") == "use_case"
+    assert catalogue.kind_of("retrieve_policy") == "retrieval"
+    assert catalogue.kind_of("lookup_customer") == "tool"
+    assert config_cli.check(str(tmp_path), path)["errors"] == []
+
+
+def test_roots_only_leaves_the_inner_calls_alone(tmp_path):
+    _init(_plain(tmp_path))
+    assert instrument.main([str(tmp_path), "--yes", "--roots-only", "--no-sync"]) == 0
+    text = (tmp_path / "job.py").read_text(encoding="utf-8")
+    assert "@gernas.trace\ndef run_batch" in text
+    assert "@gernas.trace\ndef lookup_customer" not in text
+
+
+def test_instrument_gives_an_agent_framework_agent_its_middleware(tmp_path):
+    (tmp_path / "agent.py").write_text(MAF, encoding="utf-8")
+    _init(tmp_path, "maf")
+    assert instrument.main([str(tmp_path), "--yes", "--no-sync"]) == 0
+    text = (tmp_path / "agent.py").read_text(encoding="utf-8")
+    assert 'ChatAgent(client, name="kyc", middleware=gernas.track_agent_framework(' in text
+    ast.parse(text)
+
+
+def test_no_entry_point_is_explained_not_reported_as_done(tmp_path, capsys):
+    (tmp_path / "lib.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    _init(tmp_path, "plain")
+    capsys.readouterr()
+    assert instrument.main([str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "no route, queue handler or __main__ call was found" in out
+    assert "already has @gernas.trace" not in out
+
+
+# ── sync ──────────────────────────────────────────────────────────────────────
+
+
+def test_sync_adds_a_hand_decorated_function_and_keeps_every_comment(tmp_path):
+    path = _init(_plain(tmp_path))
+    source = (tmp_path / "job.py").read_text(encoding="utf-8")
+    (tmp_path / "job.py").write_text(
+        "import gernas\n" + source.replace("def lookup_customer", "@gernas.trace\ndef lookup_customer"), encoding="utf-8"
+    )
+    before = open(path, encoding="utf-8").read()
+    assert sync.main([str(tmp_path), "--yes"]) == 0
+    after = open(path, encoding="utf-8").read()
+    assert settings.load(path).kind_of("lookup_customer") == "tool"
+    kept = [line for line in before.splitlines() if line.startswith("#  ")]
+    assert all(line in after for line in kept)  # banners and notes survive
+    assert "# lookup_customer:   # EXAMPLE" not in after  # the example gave way to the real entry
+
+
+def test_sync_adds_a_missing_section_in_template_order(tmp_path):
+    path = _init(_graph(tmp_path))  # adapter profile: no component sections at all
+    api = (tmp_path / "api.py").read_text(encoding="utf-8")
+    (tmp_path / "api.py").write_text(
+        "import gernas\n" + api.replace("async def", "@gernas.trace\nasync def"), encoding="utf-8"
+    )
+    assert sync.main([str(tmp_path), "--yes"]) == 0
+    text = open(path, encoding="utf-8").read()
+    assert settings.validate(path) == []
+    assert text.index("use_cases:") < text.index("# Other sections you can add")
+    assert "use_cases," not in text.split("# Other sections you can add")[1]
+
+
+def test_sync_writes_nothing_without_a_yes(tmp_path, monkeypatch):
+    path = _init(_plain(tmp_path))
+    (tmp_path / "job.py").write_text(
+        "import gernas\n" + PLAIN.replace("def run_batch", "@gernas.trace\ndef run_batch"), encoding="utf-8"
+    )
+    before = open(path, encoding="utf-8").read()
+    monkeypatch.setattr("builtins.input", lambda *_: "n")
+    assert sync.main([str(tmp_path)]) == 0
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_sync_with_nothing_missing_says_so(tmp_path, capsys):
+    _init(_plain(tmp_path))
+    assert sync.main([str(tmp_path)]) == 0
+    assert "nothing to add" in capsys.readouterr().out
+
+
+def test_check_points_at_sync_for_an_unlisted_function(tmp_path):
+    path = _init(_plain(tmp_path))
+    (tmp_path / "job.py").write_text(
+        "import gernas\n" + PLAIN.replace("def run_batch", "@gernas.trace\ndef run_batch"), encoding="utf-8"
+    )
+    errors = config_cli.check(str(tmp_path), path)["errors"]
+    assert any("run `gernas sync .`" in e for e in errors)
+
+
+# ── go live ───────────────────────────────────────────────────────────────────
+
+
+def test_go_live_rewrites_only_the_export_block(tmp_path):
+    path = _init(_plain(tmp_path))
+    before = open(path, encoding="utf-8").read()
+    assert golive.main(["--config", path, "--to", "otlp", "--namespace", "team-ns", "--yes"]) == 0
+    after = open(path, encoding="utf-8").read()
+    assert "exporter: ${GERNAS_EXPORTER:-otlp}" in after
+    assert "otlp_endpoint: ${GERNAS_OTLP_ENDPOINT:-http://gernas-otel-agent.team-ns.svc.cluster.local:4318}" in after
+    assert settings.validate(path) == []
+    head = before.split("export:")[0]
+    assert after.startswith(head)  # nothing above export: moved
+    assert before.split("auto:")[1] == after.split("auto:")[1]  # nothing below it either
+
+
+def test_config_export_is_reachable_from_gernas_config(tmp_path):
+    path = _init(_plain(tmp_path))
+    assert config_cli.main(["export", "--to", "apim", "--endpoint", "https://apim/otlp", "--config", path, "--yes"]) == 0
+    assert "https://apim/otlp" in open(path, encoding="utf-8").read()
+
+
+def test_apim_needs_an_endpoint(tmp_path, capsys):
+    path = _init(_plain(tmp_path))
+    assert golive.main(["--config", path, "--to", "apim"]) == 2
+    assert "--endpoint" in capsys.readouterr().err
+
+
+# ── guide ─────────────────────────────────────────────────────────────────────
+
+
+def test_the_guide_is_written_for_the_project_it_reads(tmp_path, capsys):
+    assert guide.main(["--source", str(_graph(tmp_path))]) == 0
+    out = capsys.readouterr().out
+    assert "HOW GERNAS WORKS" in out
+    assert "YOUR PROJECT — LangGraph, LangChain, FastAPI" in out
+    assert "graph.py:11" in out and "POST /check" in out
+    assert "BELOW @app.post" in out
+
+
+def test_the_guide_topics_print(capsys):
+    for topic, expected in (("kinds", "use_case.request"), ("yaml", "from_arg"), ("aks", "GERNAS_CONFIG_PATH")):
+        assert guide.main([topic]) == 0
+        assert expected in capsys.readouterr().out

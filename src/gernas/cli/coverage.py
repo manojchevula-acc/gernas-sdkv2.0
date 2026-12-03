@@ -95,6 +95,30 @@ def _placeholders(application: dict[str, object]) -> list[str]:
     return [key for key in _IDENTITY if not application.get(key) or str(application.get(key)).startswith("TODO")]
 
 
+def _unconfirmed(config: str) -> list[str]:
+    """Identity keys still carrying the ``# default — confirm`` mark written by ``gernas init``."""
+    from gernas.cli.init import DEFAULT_MARK
+
+    try:
+        with open(config, encoding="utf-8") as stream:
+            lines = stream.readlines()
+    except OSError:
+        return []
+    return [key for key in _IDENTITY for line in lines if line.startswith(f"  {key}:") and DEFAULT_MARK in line]
+
+
+def _signals(source: str) -> object | None:
+    """What the code does (framework, HTTP / DB clients, search, policy checks); None if unreadable."""
+    if not os.path.isdir(source):
+        return None
+    try:
+        from gernas.cli.project import detect
+
+        return detect(source)
+    except Exception:  # noqa: BLE001 - the report must still be written
+        return None
+
+
 def analyse(config: str, source: str = ".") -> Report:
     """Build the report for *config*, scanning *source* for adapter calls."""
     catalogue = load(config)
@@ -110,6 +134,13 @@ def analyse(config: str, source: str = ".") -> Report:
     rate_card = str(catalogue.runtime.get("rate_card_path") or "")
     clients = [str(c) for c in (catalogue.auto.get("llm_clients") or []) if c]
     placeholders = _placeholders(dict(catalogue.application))
+    unconfirmed = [key for key in _unconfirmed(config) if key not in placeholders]
+    code = _signals(source)
+    # an area is n/a when the code shows no sign of it — a batch job has no agents to chart
+    uses_agents = code is None or bool(getattr(code, "agentic", False))
+    uses_tools = code is None or bool(getattr(code, "tool", False))
+    uses_retrieval = code is None or bool(getattr(code, "retrieval", False))
+    uses_guardrails = code is None or bool(getattr(code, "guardrail", False))
     with_transaction = [c for c in use_cases if c.values.get("transaction_id")]
     with_outcome = [c for c in use_cases if c.values.get("failed_when") or c.values.get("success_when")]
 
@@ -152,6 +183,17 @@ def analyse(config: str, source: str = ".") -> Report:
                 "set the registered values (ask the platform team)",
             )
         )
+    elif unconfirmed:
+        areas.append(
+            Area(
+                "identity",
+                "Identity",
+                "Can every row be split by use case, application and domain?",
+                PARTIAL,
+                f"still the generated default: {', '.join(unconfirmed)}",
+                "set the registered values (ask the platform team), then delete the '# default' comment",
+            )
+        )
     else:
         areas.append(
             Area(
@@ -181,7 +223,7 @@ def analyse(config: str, source: str = ".") -> Report:
                 "Is there a root span per request?",
                 MISSING,
                 "no use_cases: entry — no root span, so volume and latency have no row",
-                "decorate the entry point with @gernas.trace and add use_cases: <name>",
+                "run `gernas instrument .` (menu step 2) — it decorates the entry point — then `gernas sync .`",
             )
         )
 
@@ -236,6 +278,16 @@ def analyse(config: str, source: str = ".") -> Report:
                 "Steps, retries, loops and termination reason.",
                 OK,
                 f"covered by {adapter}",
+            )
+        )
+    elif not uses_agents:
+        areas.append(
+            Area(
+                "agent",
+                "Agent runs",
+                "Steps, retries, loops and termination reason.",
+                NA,
+                "no agent framework in the code — add agents: if you wrote an agent yourself",
             )
         )
     else:
@@ -312,6 +364,16 @@ def analyse(config: str, source: str = ".") -> Report:
                 f"covered by {adapter}",
             )
         )
+    elif not uses_tools:
+        areas.append(
+            Area(
+                "tool",
+                "Tool calls",
+                "Which tools are slow or failing, and what depends on what?",
+                NA,
+                "no HTTP, database or storage client in the code",
+            )
+        )
     else:
         areas.append(
             Area(
@@ -334,6 +396,16 @@ def analyse(config: str, source: str = ".") -> Report:
                 f"{len(retrievers)} retriever(s)",
             )
         )
+    elif not uses_retrieval:
+        areas.append(
+            Area(
+                "retrieval",
+                "Retrieval quality",
+                "Result counts, empty rate and scores.",
+                NA,
+                "no search or vector store in the code",
+            )
+        )
     else:
         areas.append(
             Area(
@@ -354,6 +426,16 @@ def analyse(config: str, source: str = ".") -> Report:
                 "Allow / deny / warn / escalate decisions.",
                 OK,
                 f"{len(guardrails)} guardrail(s)",
+            )
+        )
+    elif not uses_guardrails:
+        areas.append(
+            Area(
+                "guardrail",
+                "Guardrails",
+                "Allow / deny / warn / escalate decisions.",
+                NA,
+                "no policy or content-safety check in the code",
             )
         )
     else:
