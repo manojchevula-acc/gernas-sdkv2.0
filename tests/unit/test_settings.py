@@ -339,6 +339,14 @@ def test_cli_check_fails_on_a_file_the_instrumentation_left_unimportable(tmp_pat
     assert any(e.startswith("noimport.py: line 4: uses gernas without `import gernas`") for e in errors)
 
 
+def test_cli_check_warns_when_one_bare_name_is_decorated_in_several_files(tmp_path):
+    write(tmp_path, BASE + "use_cases:\n  main: {}\n")
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("import gernas\n\n\n@gernas.trace\ndef main():\n    pass\n", encoding="utf-8")
+    warnings = config_cli.check(str(tmp_path))["warnings"]
+    assert any(w.startswith("'main' is decorated in 2 files (a.py:5, b.py:5)") for w in warnings)
+
+
 def test_cli_explain_shows_every_value_and_its_source(tmp_path, capsys):
     path = write(tmp_path, BASE + "defaults:\n  tool: {dependency: shared}\n")
     assert config_cli.main(["explain", "fetch_customer_profile", "--config", str(path)]) == 0

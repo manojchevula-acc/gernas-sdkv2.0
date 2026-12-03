@@ -26,7 +26,7 @@ import ast
 import difflib
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gernas.cli.project import Project, _has_trace, detect, reachable
@@ -53,6 +53,11 @@ class Target:
     indent: str
     name: str
     why: str = ""
+    label: str | None = None  # ``@gernas.trace("a2a_server.main")`` when *name* alone is ambiguous
+
+    @property
+    def decorator(self) -> str:
+        return f'@gernas.trace("{self.label}")' if self.label else "@gernas.trace"
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,40 @@ def _targets(project: Project, wanted: list[tuple[str, str]]) -> list[Target]:
             text = path.read_text(encoding="utf-8", errors="ignore").splitlines()
             line = text[node.lineno - 1] if node.lineno <= len(text) else ""
             targets.append(Target(path, node.lineno, line[: len(line) - len(line.lstrip())], name, why))
-    return sorted(targets, key=lambda t: (str(t.path), t.line))
+    return sorted(_named(project, targets), key=lambda t: (str(t.path), t.line))
+
+
+def _module_name(project: Project, path: Path) -> str:
+    """``demos.maf_approval_demo`` for ``<root>/demos/maf_approval_demo.py``."""
+    try:
+        parts = list(path.relative_to(project.root).with_suffix("").parts)
+    except ValueError:
+        parts = [path.stem]
+    if len(parts) > 1 and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _named(project: Project, targets: list[Target]) -> list[Target]:
+    """Give each target an explicit name when its function name is not unique.
+
+    A bare ``@gernas.trace`` is named after the function, so eight ``main()`` functions in
+    eight files would share one ``gernas.yaml`` entry and one use-case name on the
+    dashboards. Each one gets its module in front instead: ``a2a_server.main``.
+    """
+    places: dict[str, set[Path]] = {}
+    for target in targets:
+        places.setdefault(target.name, set()).add(target.path)
+    for site in project.traced:  # already decorated elsewhere under the same bare name
+        if site.explicit_name is None and site.decorator == "trace":
+            for name in {site.function, site.qualified}:
+                places.setdefault(name, set()).add(project.root / site.path)
+    out = []
+    for target in targets:
+        if len(places.get(target.name, ())) > 1:
+            target = replace(target, label=f"{_module_name(project, target.path)}.{target.name}")
+        out.append(target)
+    return out
 
 
 def wraps(project: Project) -> list[Wrap]:
@@ -116,28 +154,40 @@ def wraps(project: Project) -> list[Wrap]:
 _LINE = 110
 
 
-def find_targets(config: str, source: str) -> tuple[list[Target], list[str]]:
+def find_targets(config: str, source: str, *, include_scripts: bool = False) -> tuple[list[Target], list[str]]:
     """``(targets, declared_but_not_found)`` for the request roots and declared names."""
-    targets, missing, _project = _roots(config, source)
+    targets, missing, _ambiguous, _project = _roots(config, source, include_scripts=include_scripts)
     return targets, missing
 
 
-def _roots(config: str, source: str) -> tuple[list[Target], list[str], Project]:
+def _roots(
+    config: str, source: str, *, include_scripts: bool = False
+) -> tuple[list[Target], list[str], dict[str, list[Path]], Project]:
+    """``(targets, declared_but_not_found, declared_but_ambiguous, project)``.
+
+    A declared name defined in several files (``main``) is not guessed at: decorating all of
+    them would give unrelated functions one entry, so the owner picks the one they meant.
+    """
     catalogue = load(config)
-    project = detect(source)
+    project = detect(source, include_scripts=include_scripts)
     already = {s.explicit_name or s.qualified for s in project.traced} | {s.function for s in project.traced}
     declared = [name for name in catalogue.names() if name not in already]
-    wanted = [(name, "declared in gernas.yaml") for name in declared]
+    ambiguous: dict[str, list[Path]] = {}
+    for name in declared:
+        files = sorted({path for path, _node in project.functions.get(name, [])}, key=str)
+        if len(files) > 1:
+            ambiguous[name] = files
+    wanted = [(name, "declared in gernas.yaml") for name in declared if name not in ambiguous]
     wanted += [(root.name, root.why) for root in project.roots if not root.decorated]
     missing = [name for name in declared if name not in project.functions]
-    return _targets(project, wanted), missing, project
+    return _targets(project, wanted), missing, ambiguous, project
 
 
-def inner_targets(source: str) -> list[Target]:
+def inner_targets(source: str, *, include_scripts: bool = False) -> list[Target]:
     """Calls made inside a request that deserve their own span (tool, retrieval, …)."""
     from gernas.cli.init import guess
 
-    project = detect(source)
+    project = detect(source, include_scripts=include_scripts)
     if project.agentic:
         return []  # the adapter records the tool and model calls of the run
     wanted: list[tuple[str, str]] = []
@@ -179,7 +229,7 @@ def _new_text(text: str, targets: list[Target], file_wraps: list[Wrap] | None = 
         line = lines[wrap.line - 1]
         lines[wrap.line - 1] = line[: wrap.col] + wrap.replacement + line[wrap.end_col :]
     for target in sorted(targets, key=lambda t: t.line, reverse=True):
-        lines.insert(target.line - 1, f"{target.indent}@gernas.trace\n")
+        lines.insert(target.line - 1, f"{target.indent}{target.decorator}\n")
     return _with_import("".join(lines))
 
 
@@ -230,7 +280,9 @@ def _apply(targets: list[Target], all_wraps: list[Wrap], *, yes: bool) -> set[Pa
         for wrap in file_wraps:
             print(f"    line {wrap.line}: {wrap.why}")
         for target in file_targets:
-            print(f"    @gernas.trace on {target.name}" + (f"  — {target.why}" if target.why else ""))
+            print(f"    {target.decorator} on {target.name}" + (f"  — {target.why}" if target.why else ""))
+            if target.label:
+                print(f"      named {target.label!r}: {target.name}() is defined in more than one file")
         names = ", ".join(sorted({t.name for t in file_targets} | {w.why for w in file_wraps}))
         if not yes and not _confirm(f"apply to {_shown(path)} ({names})?"):
             print("  kept as it is")
@@ -250,6 +302,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--yes", action="store_true", help="apply every proposal without asking (CI)")
     ap.add_argument("--roots-only", action="store_true", help="do not offer the calls inside the request")
     ap.add_argument("--no-sync", action="store_true", help="do not offer to add the new names to gernas.yaml")
+    ap.add_argument(
+        "--include-scripts",
+        action="store_true",
+        help="also treat __main__ in demos/, examples/, scripts/, *_evaluations/ … as request roots",
+    )
     args = ap.parse_args(argv)
 
     config = args.config or os.path.join(args.source, DEFAULT_CONFIG_FILE)
@@ -257,13 +314,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gernas instrument: no {DEFAULT_CONFIG_FILE} found (run `gernas init .`)", file=sys.stderr)
         return 2
     try:
-        targets, missing, project = _roots(config, args.source)
+        targets, missing, ambiguous, project = _roots(config, args.source, include_scripts=args.include_scripts)
     except SettingsError as exc:
         print(f"gernas: {exc}", file=sys.stderr)
         return 1
 
     if missing:
         print(f"  declared in gernas.yaml but not found in the code: {', '.join(missing)}")
+    for name, files in ambiguous.items():
+        print(f"  {name!r} is declared in gernas.yaml but defined in {len(files)} files — not decorated:")
+        print(f"    {', '.join(_shown(f) for f in files)}")
+        print(f'    put @gernas.trace("{name}") on the one you mean, by hand')
 
     adapter_edits = wraps(project)
     applied: set[Path] = set()
@@ -274,11 +335,13 @@ def main(argv: list[str] | None = None) -> int:
         print("  nothing to add — every entry point already has @gernas.trace")
     else:
         print("  nothing to add automatically: no route, queue handler or __main__ call was found.")
+        print("  (a main() that runs a server or an endless loop is not one request, and")
+        print("  scripts in demos/, examples/ … count only with --include-scripts)")
         print("  Put @gernas.trace on the function where one request or job starts —")
         print("  `gernas guide` shows where, for your framework.")
 
     if not args.roots_only:
-        inner = inner_targets(args.source)
+        inner = inner_targets(args.source, include_scripts=args.include_scripts)
         if inner:
             print("\n  Calls inside the request that would get their own span on the dashboards:\n")
             applied |= _apply(inner, [], yes=args.yes)

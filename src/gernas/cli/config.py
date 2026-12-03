@@ -191,6 +191,18 @@ def check(source: str, config: str | None = None, *, include_tests: bool = False
         if name not in used:
             warnings.append(f"{os.path.basename(path)}: {name!r} is declared but no @gernas.trace uses it")
 
+    shared: dict[str, list[str]] = {}
+    for site in sites:
+        if site.decorator == "trace" and site.explicit_name is None:
+            shared.setdefault(site.qualified, []).append(site.where)
+    for name, wheres in shared.items():
+        files = {where.rsplit(":", 1)[0] for where in wheres}
+        if len(files) > 1:
+            warnings.append(
+                f"{name!r} is decorated in {len(files)} files ({', '.join(wheres)}) — they share one entry "
+                f'and one name on the dashboards; name each one: @gernas.trace("<module>.{name}")'
+            )
+
     approved = load_names_registry(catalogue.names_registry)
     if catalogue.names_registry and approved is None:
         warnings.append(f"names.registry: {catalogue.names_registry!r} not found — names are not checked")
