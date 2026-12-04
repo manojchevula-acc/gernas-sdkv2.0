@@ -652,7 +652,7 @@ def patch_llm_clients(providers: Iterable[str] | None = None) -> list[str]:
 
 
 def patched_providers() -> tuple[str, ...]:
-    """Providers whose clients are currently wrapped (for tests and ``gernas doctor``)."""
+    """Providers whose clients are currently wrapped (for tests and diagnostics)."""
     return tuple(sorted(_patched))
 
 

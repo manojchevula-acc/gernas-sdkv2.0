@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 import gernas
 from gernas import settings
-from gernas.cli import config as config_cli
+from gernas.cli import check as check_cli
 
 BASE = """schema_version: 1
 application:
@@ -157,19 +155,6 @@ def test_use_catalogue_restores_the_previous_one(tmp_path):
         settings.set_catalogue(None)
 
 
-def test_cli_validate_and_show(tmp_path, capsys):
-    good = write(tmp_path, BASE)
-    assert config_cli.main(["validate", str(good)]) == 0
-    assert "PASS" in capsys.readouterr().out
-
-    bad = write(tmp_path, "schema_version: 1\nagents: {a: {}}\n", name="broken.yaml")
-    assert config_cli.main(["validate", str(bad)]) == 1
-    assert "FAIL" in capsys.readouterr().err
-
-    assert config_cli.main(["show", str(good), "--json"]) == 0
-    described = json.loads(capsys.readouterr().out)
-    assert described["components"]["kyc_worker"]["kind"] == "agent"
-    assert described["application"]["service_name"] == "onboarding-api"
 
 
 def test_a_missing_file_is_reported(tmp_path):
@@ -217,14 +202,6 @@ def test_a_valid_file_reports_no_problems(tmp_path):
     assert settings.validate(write(tmp_path, BASE)) == []
 
 
-def test_cli_show_prints_the_components(tmp_path, capsys):
-    good = write(tmp_path, BASE)
-    assert config_cli.main(["show", str(good)]) == 0
-
-    out = capsys.readouterr().out
-    assert "kyc_worker [agent]" in out
-    assert "names registry: (not set" in out
-    assert "entrypoints: -" in out
 
 
 def test_rules_are_validated(tmp_path):
@@ -298,34 +275,34 @@ def kyc_worker(application):
 def fetch_customer_profle(application):
     return {}
 
-@gernas.trace_tool("legacy", tool_type="api")  # removed form: config check must report it
+@gernas.trace_tool("legacy", tool_type="api")  # removed form: gernas check must report it
 def legacy():
     return {}
 '''
 
 
-def test_cli_check_finds_names_missing_from_the_file_and_unused_entries(tmp_path, capsys):
+def test_check_finds_names_missing_from_the_file_and_unused_entries(tmp_path, capsys):
     write(tmp_path, BASE)
     (tmp_path / "app.py").write_text(PROJECT_CODE, encoding="utf-8")
 
-    assert config_cli.main(["check", str(tmp_path)]) == 1
+    assert check_cli.main([str(tmp_path)]) == 1
     captured = capsys.readouterr()
-    assert "'fetch_customer_profle' is not in gernas.yaml (did you mean 'fetch_customer_profile'?)" in captured.err
-    assert "app.py:8" in captured.err
+    assert "'fetch_customer_profle' is not in gernas.yaml (did you mean 'fetch_customer_profile'?)" in captured.out
+    assert "app.py:8" in captured.out
     assert "'load_session' is declared but no @gernas.trace uses it" in captured.out
-    assert "app.py:12: @gernas.trace_tool was removed" in captured.err
-    assert "use @gernas.trace and put 'legacy' under `tools:` in gernas.yaml" in captured.err
+    assert "app.py:12: @gernas.trace_tool was removed" in captured.out
+    assert "use @gernas.trace and put 'legacy' under `tools:` in gernas.yaml" in captured.out
 
 
-def test_cli_check_enforces_the_names_registry(tmp_path):
+def test_check_enforces_the_names_registry(tmp_path):
     names = tmp_path / "names.yaml"
     names.write_text("names: [kyc_worker]\n", encoding="utf-8")
     write(tmp_path, BASE + f"names: {{registry: {names.as_posix()}}}\n")
-    report = config_cli.check(str(tmp_path))
+    report = check_cli.check(str(tmp_path))
     assert any("'reasoning' is not in the approved names registry" in e for e in report["errors"])
 
 
-def test_cli_check_fails_on_a_file_the_instrumentation_left_unimportable(tmp_path):
+def test_check_fails_on_a_file_the_instrumentation_left_unimportable(tmp_path):
     write(tmp_path, BASE)
     (tmp_path / "future.py").write_text(
         "import gernas\nfrom __future__ import annotations\n\n\n@gernas.trace\ndef reasoning():\n    pass\n",
@@ -334,54 +311,23 @@ def test_cli_check_fails_on_a_file_the_instrumentation_left_unimportable(tmp_pat
     (tmp_path / "noimport.py").write_text(
         "from x import gernas_telemetry\n\n\n@gernas.trace\ndef kyc_worker():\n    pass\n", encoding="utf-8"
     )
-    errors = config_cli.check(str(tmp_path))["errors"]
+    errors = check_cli.check(str(tmp_path))["errors"]
     assert any(e.startswith("future.py: line 2: from __future__ imports must occur") for e in errors)
     assert any(e.startswith("noimport.py: line 4: uses gernas without `import gernas`") for e in errors)
 
 
-def test_cli_check_warns_when_one_bare_name_is_decorated_in_several_files(tmp_path):
+def test_check_warns_when_one_bare_name_is_decorated_in_several_files(tmp_path):
     write(tmp_path, BASE + "use_cases:\n  main: {}\n")
     for name in ("a.py", "b.py"):
         (tmp_path / name).write_text("import gernas\n\n\n@gernas.trace\ndef main():\n    pass\n", encoding="utf-8")
-    warnings = config_cli.check(str(tmp_path))["warnings"]
+    warnings = check_cli.check(str(tmp_path))["warnings"]
     assert any(w.startswith("'main' is decorated in 2 files (a.py:5, b.py:5)") for w in warnings)
 
 
-def test_cli_explain_shows_every_value_and_its_source(tmp_path, capsys):
-    path = write(tmp_path, BASE + "defaults:\n  tool: {dependency: shared}\n")
-    assert config_cli.main(["explain", "fetch_customer_profile", "--config", str(path)]) == 0
-    out = capsys.readouterr().out
-    assert "fetch_customer_profile -> tool.call  [tool]" in out
-    assert "tool_type: 'api'   <- tools.fetch_customer_profile" in out
-    assert config_cli.main(["explain", "kyc_workr", "--config", str(path)]) == 1
 
 
-def test_cli_init_writes_a_valid_starter_file(tmp_path, capsys):
-    from gernas.cli import init as init_cli
-
-    (tmp_path / "app.py").write_text(
-        "import gernas\n\n@gernas.trace\ndef kyc_agent():\n    pass\n\n"
-        "@gernas.trace\ndef fetch_profile_api():\n    pass\n\n@gernas.trace\ndef handle_message(m):\n    pass\n",
-        encoding="utf-8",
-    )
-    assert init_cli.main([str(tmp_path)]) == 0
-    created = tmp_path / "gernas.yaml"
-    catalogue = settings.load(created, environ={})
-    assert catalogue.kind_of("kyc_agent") == "agent"
-    assert catalogue.kind_of("fetch_profile_api") == "tool"
-    assert catalogue.kind_of("handle_message") == "use_case"
-    assert init_cli.main([str(tmp_path)]) == 1  # never overwrites without --force
 
 
-def test_doctor_reads_the_config_file(tmp_path, monkeypatch):
-    from gernas.cli import doctor
-
-    for key in ("GERNAS_SERVICE_NAME", "GERNAS_CONFIG_PATH"):
-        monkeypatch.delenv(key, raising=False)
-    cfg, source = doctor._config(str(write(tmp_path, BASE)))
-    assert cfg.service_name == "onboarding-api"
-    assert source.endswith("gernas.yaml")
-    settings.set_catalogue(None)
 
 
 def test_request_defaults_apply_to_use_cases(tmp_path):

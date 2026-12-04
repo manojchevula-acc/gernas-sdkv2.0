@@ -28,19 +28,21 @@ pip install gernas-telemetry          # or, inside this repo: pip install -e <pa
 
 Add `gernas-telemetry` to your project's `requirements.txt`.
 
-### 2. Copy the template into your project
+### 2. Create `gernas.yaml`
 
 ```powershell
 cd <your-project>
-gernas init . --template              # writes ./gernas.yaml from gernas.template.yaml
+gernas                                # menu: 1 Initialise · 2 Check my setup · 3 Documentation
+gernas init .                         # or without the menu: writes ./gernas.yaml with defaults
 ```
 
 Put `gernas.yaml` in the **root of your project** — the folder your app runs from
 (`WORKDIR` in the Dockerfile). The SDK looks for it in the working directory, then next to
 your main script, or wherever `GERNAS_CONFIG_PATH` points.
 
-> Prefer a file generated from your code? `gernas init .` scans your `@gernas.trace`
-> functions and guesses each one's section. Then use the template to look up keys.
+> The file has every section with one EXAMPLE entry to rename or delete; functions already
+> decorated get their own entry. Look up any key in the template. For your framework's
+> adapter and a working example: menu **3**, or `gernas docs <framework>`.
 
 ### 3. Fill in `application:` — mandatory
 
@@ -124,8 +126,7 @@ Values are **fixed**, **`${ENV}`**, **`{from_arg: path}`** (read from the call's
 ### 6. Check — before every commit (and in CI)
 
 ```powershell
-gernas config check .                 # every decorated name is in the file, every entry is used, keys are valid
-gernas config explain lc_compliance   # what this function will record, value by value
+gernas check .                        # file valid, imports OK, every decorated name listed, adapter in place
 ```
 
 `check` exits with 1 on errors — add it to your pipeline. Set `GERNAS_STRICT=true` in test
@@ -144,10 +145,6 @@ adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 | user identity | `GERNAS_USER_TOKEN_KEY=<secret>` — without it no user id is recorded |
 | switch off | `GERNAS_ENABLED=false` |
 
-```powershell
-gernas doctor                         # reads gernas.yaml, sends a test span, checks the context
-```
-
 ---
 
 ## Checklist before you ship
@@ -159,7 +156,7 @@ gernas doctor                         # reads gernas.yaml, sends a test span, ch
 - [ ] Every API / DB call has `tool_type` and `dependency`.
 - [ ] No secrets in `gernas.yaml` (the loader refuses them anyway).
 - [ ] No telemetry code besides `@gernas.trace` (no other decorator, no `request_context`, `wrap_in_context`, `configure_asgi_app`, event hooks).
-- [ ] `gernas config check .` passes and runs in CI.
+- [ ] `gernas check .` passes and runs in CI.
 - [ ] Helm sets `GERNAS_ENABLED`, `GERNAS_EXPORTER`, `GERNAS_OTLP_*`, `GERNAS_USER_TOKEN_KEY`.
 
 ## The only code helpers you may still need (rare)
@@ -183,10 +180,10 @@ gernas doctor                         # reads gernas.yaml, sends a test span, ch
 
 | You see | Do |
 |---|---|
-| `… not in the config file … runs untraced` | add the name to `gernas.yaml` (`gernas config check .` lists them) |
+| `… not in the config file … runs untraced` | add the name to `gernas.yaml` (`gernas check .` lists them) |
 | every function warns, no spans | the SDK did not find `gernas.yaml` — run from its folder or set `GERNAS_CONFIG_PATH` |
-| `telemetry is off — Invalid Gernas config …` | `gernas config validate gernas.yaml` |
-| a value is missing on a span | `gernas config explain <name>` |
+| `telemetry is off — Invalid Gernas config …` | `gernas check .` lists every problem in the file |
+| a value is missing on a span | add the key to the entry (the template lists every key) |
 
 More: section 19 (Troubleshooting) of `docs/gernas-sdk-guide.html`.
 

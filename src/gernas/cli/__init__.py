@@ -1,24 +1,21 @@
-"""``gernas`` command-line entry point: the guided menu, then guide | init | instrument | sync | config | doctor."""
+"""``gernas`` command-line entry point: the menu, or init | check | docs."""
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 
+#: the commands, each a module of this package with a ``main(argv)``
+COMMANDS = ("init", "check", "docs")
+
 HELP = (
-    "usage: gernas [command] [options]\n\n"
-    "  gernas              open the guided menu (what most people want)\n"
-    "  gernas --menu       open the menu even when the output is redirected\n\n"
-    "  guide         how to instrument this project, step by step (start here)\n"
-    "  init          write gernas.yaml — framework and model SDK detected from the code\n"
-    "  instrument    add @gernas.trace / the framework adapter; shows a diff and asks first\n"
-    "  sync          add decorated functions that are missing from gernas.yaml\n"
-    "  config        validate | show | check (code + file) | explain <name> | schema | coverage\n"
-    "                | export --to otlp|apim|jsonl (where telemetry goes)\n"
-    "  doctor        preflight: configuration, Collector reachability, test span + context\n"
-    "  conformance   check exported spans against the GERNAS semantic conventions\n\n"
-    "The steps, in order: init -> instrument -> sync -> config check -> doctor -> config export.\n"
-    "Every command also works non-interactively: gernas config check ."
+    "usage: gernas [command]\n\n"
+    "  gernas                 open the menu\n"
+    "  gernas init [dir]      write gernas.yaml with defaults (--force overwrites, keeping a backup)\n"
+    "  gernas check [dir]     check the code and gernas.yaml together; exit 1 on errors (CI gate)\n"
+    "  gernas docs [name]     how to instrument one framework:\n"
+    "                         langgraph | langchain | agent_framework | fastapi | servicebus | python"
 )
 
 
@@ -49,10 +46,6 @@ def _main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "--menu":
-        from gernas.cli.menu import main as menu
-
-        return int(menu(argv[1:]) or 0)
     if not argv:
         if _interactive():
             from gernas.cli.menu import main as menu
@@ -64,23 +57,10 @@ def _main(argv: list[str] | None = None) -> int:
         print(HELP)
         return 0
     command, rest = argv[0], argv[1:]
-    if command == "doctor":
-        from gernas.cli.doctor import main as run
-    elif command == "conformance":
-        from gernas.cli.conformance import main as run
-    elif command == "config":
-        from gernas.cli.config import main as run
-    elif command == "init":
-        from gernas.cli.init import main as run
-    elif command == "instrument":
-        from gernas.cli.instrument import main as run
-    elif command == "sync":
-        from gernas.cli.sync import main as run
-    elif command == "guide":
-        from gernas.cli.guide import main as run
-    else:
-        print(f"gernas: unknown command {command!r}", file=sys.stderr)
+    if command not in COMMANDS:
+        print(f"gernas: unknown command {command!r} (see gernas --help)", file=sys.stderr)
         return 2
+    run = importlib.import_module(f".{command}", __name__).main
     return int(run(rest) or 0)
 
 

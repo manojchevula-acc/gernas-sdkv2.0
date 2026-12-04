@@ -11,7 +11,6 @@ Nothing here asserts behaviour — only names, types, requiredness and signature
 
 from __future__ import annotations
 
-import argparse
 import inspect
 import json
 import sys
@@ -25,11 +24,7 @@ def snapshot() -> dict[str, object]:
     import gernas
     from gernas import SpanName
     from gernas.attributes import REGISTRY, REQUIRED_ATTRIBUTES, SPAN_KINDS
-    from gernas.cli import menu
-    from gernas.cli.config import _parser
-
-    parser = _parser()
-    sub = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    from gernas.cli import COMMANDS, menu
 
     decorators = {
         name: str(inspect.signature(getattr(gernas, name)))
@@ -46,7 +41,7 @@ def snapshot() -> dict[str, object]:
         "span_kinds": dict(sorted(SPAN_KINDS.items())),
         "decorators": decorators,
         "menu_items": [list(item) for item in menu._ITEMS],
-        "config_subcommands": sorted(sub.choices),
+        "cli_commands": list(COMMANDS),
     }
 
 
@@ -82,8 +77,8 @@ def test_menu_items_are_unchanged() -> None:
     assert snapshot()["menu_items"] == _expected()["menu_items"]
 
 
-def test_config_subcommands_are_unchanged() -> None:
-    assert snapshot()["config_subcommands"] == _expected()["config_subcommands"]
+def test_cli_commands_are_unchanged() -> None:
+    assert snapshot()["cli_commands"] == _expected()["cli_commands"]
 
 
 if __name__ == "__main__":

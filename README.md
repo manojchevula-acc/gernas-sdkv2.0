@@ -4,8 +4,8 @@ One telemetry model for Microsoft Agent Framework, LangChain, LangGraph and plai
 agents, built on OpenTelemetry. A use case writes **one `gernas.yaml`** and puts
 **`@gernas.trace`** on the functions that matter — there is no other telemetry code.
 
-One command to remember: **`gernas`**. It opens a menu that shows the state of your project
-and offers the next step, so you do not need this file to get started.
+One command to remember: **`gernas`**. It opens a three-item menu — Initialise, Check my
+setup, Documentation — so you do not need this file to get started.
 
 ---
 
@@ -64,83 +64,54 @@ From the root of your project:
 gernas
 ```
 
-Expected (the first lines reflect your project — the framework and model SDK are read
-from the code):
+Expected:
 
 ```text
-  gernas 0.6.0 · lc-workability · LangGraph, FastAPI · model SDK azure_openai
-  gernas.yaml: not found — step 1 creates it
+========== GERNAS CLI ==========
 
-  New here? Choose g to read how GERNAS works, or press Enter to start with step 1.
+1. [ ] Initialise
+2. [ ] Check my setup
+3. [ ] Documentation
+0.     Quit
 
-  Your steps — what do you want to do?
-
- -> 1  [ ] Create gernas.yaml                 a few questions — framework and model SDK are read from your code
-    2  [ ] Instrument your code               wrap the graph at app/graph.py:22; trace handle_check (POST /check, …)
-    3  [ ] Sync gernas.yaml with your code    after step 2: list the decorated functions in gernas.yaml
-    4  [ ] Check my setup                     code + gernas.yaml together
-    5  [ ] Run a test and see the spans       one test span, and where it landed
-    6  [ ] What is missing for dashboards?    gap report, written to coverage-report.md
-    7  [ ] Go live: send telemetry to AKS     switch the exporter from jsonl to the AKS Collector or APIM
-
-    g      How does instrumentation work?     the guide for your framework — read this first
-    e      Explain what one function records  span, values and where each comes from
-    a      Editor autocomplete for gernas.yaml schema + $schema line
-    0      Quit
+Select an option:
 ```
 
-Each step is ticked from the real state of the code and the file, the arrow marks the next
-one, and **Enter runs it** — pressing Enter repeatedly walks you through the whole set-up.
-`gernas guide` prints the same instrumentation guide outside the menu.
+- **1 Initialise** writes `gernas.yaml` (step 2).
+- **2 Check my setup** checks the code and `gernas.yaml` together (step 6).
+- **3 Documentation** asks for your framework — LangGraph, LangChain, Microsoft Agent
+  Framework, FastAPI, Azure Service Bus worker or plain Python — and prints the imports,
+  where each call goes, a small working example and the `gernas.yaml` it needs.
 
-If the output is redirected (CI, a pipe), `gernas` prints the command list as help instead
-of prompting. Use `gernas --menu` to force the menu.
+A step is ticked `[x]` once it is done. Each choice is also a command, which is what scripts
+and pipelines should use:
 
-Every command also works directly, which is what scripts and pipelines should use.
+```powershell
+gernas init .          # 1 — write gernas.yaml
+gernas check .         # 2 — exit 1 on errors (the CI gate)
+gernas docs langgraph  # 3 — langgraph | langchain | agent_framework | fastapi | servicebus | python
+```
+
+If the output is redirected (CI, a pipe), `gernas` prints this list instead of the menu.
 
 ---
 
 ## Step 2 — create `gernas.yaml`
 
-Choose **1** in the menu. It asks four things and writes a file that contains only what
-applies to your answers:
-
-1. **What does your service run?** — LangGraph, LangChain, Microsoft Agent Framework,
-   FastAPI, a Service Bus worker, a batch job, or plain Python.
-2. **Where should telemetry go first?** — `logs/telemetry.jsonl`, the console, the Collector
-   in AKS, or the APIM edge.
-3. **Identity** — service name, application id, use case id, business domain, environment.
-   These are mandatory; Enter keeps the suggested value.
-4. **Which model SDKs do you call?** — Azure OpenAI, OpenAI, Anthropic, Bedrock, or none.
+Choose **1** in the menu (or run `gernas init .`). There are no questions:
 
 ```text
-  What does your service run?
-
-   1  LangGraph graph
-   2  LangChain chain
-   …
-   7  Plain Python (no framework)
-
-  Choose [7]: 1
-  …
-  created ./gernas.yaml   (LangGraph graph · exporter otlp · 1 model client(s))
-  add one line where the graph/agent is built:
-      graph = gernas.track_langgraph(graph, agent_id="<id>", agent_type="orchestrator", provider="azure_openai")
-  no agents:/tools: entries are needed — add a section only for a call it cannot see
+  created .\gernas.yaml
+  next: fill in application: (ask the platform team for the registered ids),
+        rename or delete the EXAMPLE entries, then run Check my setup (gernas check .)
 ```
 
-For LangGraph, LangChain and MAF the file has **no** `agents:`, `tools:` or `retrievers:`
-entries: the adapter covers the run, its steps, its model calls and its tool calls. If you
-have already put `@gernas.trace` on a function yourself, that function gets one entry —
-otherwise it would run untraced. Add more only for a call the adapter cannot see.
-
-Without the menu, for scripts and CI, `gernas init .` scans your `@gernas.trace` functions
-and writes one entry per function, each marked `# TODO: check`. Prefer a fully commented
-file? `gernas init . --template`.
-
-Want autocomplete and inline validation in your editor? Choose **a** (or run
-`gernas config schema`): it writes `gernas.schema.json` next to the file and adds one
-`# yaml-language-server: $schema=…` line, once.
+The file is built from the template that ships with the package: the identity block, the
+laptop exporter (`logs/telemetry.jsonl`), the model SDKs found in your code, and every
+section with one live **EXAMPLE** entry to rename to your function or delete. Functions that
+already carry `@gernas.trace` get their own entry. An existing `gernas.yaml` is never
+overwritten without asking (`--force` on the command line); the old file is kept as
+`gernas.yaml.bak-<time>`. Every key is documented in `gernas.template.yaml` in the package.
 
 ## Step 3 — fill in `application:`
 
@@ -183,11 +154,9 @@ Rules:
   **or** the argument you passed to `@gernas.trace("…")`.
 - Put the decorator **under** a FastAPI route decorator, never above it.
 - Decorate entry points, agents and external calls — not small helpers or loop bodies.
-- In a hurry? Choose **2** in the menu (or run `gernas instrument .`): it adds the framework
-  adapter where the graph / chain / agent is built and the decorator on every request root
-  (routes, queue handlers, the function `__main__` calls), then offers the calls inside the
-  request. It shows the diff, writes only after you say yes, and then offers **3**
-  (`gernas sync .`) to add the new names to `gernas.yaml`.
+- Using LangGraph, LangChain or Microsoft Agent Framework? Choose **3** in the menu (or run
+  `gernas docs <framework>`): one adapter call where the graph / chain / agent is built
+  records the run, its steps, its model calls and its tool calls.
 - OpenAI / Azure OpenAI SDK calls, FastAPI requests, threads and Service Bus hops need
   **no decorator**; the SDK already handles them.
 
@@ -217,20 +186,26 @@ agents:
 
 ## Step 6 — check the setup
 
+Choose **2** in the menu, or:
+
 ```powershell
-gernas config check .
+gernas check .
 ```
 
 Expected when everything matches:
 
 ```text
-RESULT: PASS (1 decorated function(s), 0 error(s), 0 warning(s); ./gernas.yaml)
+RESULT: PASS (1 decorated function(s), 0 error(s), 0 warning(s); .\gernas.yaml)
 ```
 
-A name that is decorated but missing from the file is an **error** and exits 1:
+It checks, together: the file is valid; no file that uses `gernas` would fail to import;
+every decorated name has an entry and every entry is used; no removed `@gernas.trace_*`
+decorator is left; and, for your framework, that the adapter is in place and every request
+root (route, queue handler, the function `__main__` calls) is traced. A name that is
+decorated but missing from the file is an **error** and exits 1:
 
 ```text
-ERROR inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced
+  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced; add it under its section (use_cases:, agents:, tools: …)
 ```
 
 Put this command in CI. Set `GERNAS_STRICT=true` in test jobs to turn runtime warnings into
@@ -238,28 +213,7 @@ errors as well.
 
 ---
 
-## Step 7 — see what one function will record
-
-```powershell
-gernas config explain handle_message
-```
-
-Expected:
-
-```text
-handle_message -> use_case.request  [use_case]  (gernas.yaml)
-  required attributes:
-    gernas.use_case_id: worked out by the SDK
-    gernas.application_id: worked out by the SDK
-    gernas.business_domain: worked out by the SDK
-```
-
-Use it whenever a span is missing a value: it shows every value and whether it comes from the
-file, the request, or the SDK.
-
----
-
-## Step 8 — first successful run (no Collector needed)
+## Step 7 — first successful run (no Collector needed)
 
 Print spans to the console:
 
@@ -290,7 +244,7 @@ Prefer a file? Leave `exporter: jsonl` (the default in a generated file) and loo
 
 ---
 
-## Step 9 — send telemetry to the Collector
+## Step 8 — send telemetry to the Collector
 
 In AKS, set these on the deployment (Helm values or the secret):
 
@@ -301,24 +255,8 @@ GERNAS_OTLP_TRANSPORT=http
 GERNAS_OTLP_ENDPOINT=http://gernas-otel-agent.<namespace>.svc.cluster.local:4318
 ```
 
-Then check the whole path end to end:
-
-```powershell
-gernas doctor
-```
-
-Expected with a reachable Collector:
-
-```text
-[PASS] configuration  valid from ./gernas.yaml (service 'lc-workability', exporter otlp)
-[PASS] collector      otel-agent:4318 reachable in 2.1 ms
-[PASS] export         test span accepted
-[PASS] context        12/12 context fields present
-RESULT: PASS
-```
-
-With `exporter: jsonl` the Collector probe is skipped and the result is still `PASS`. A `FAIL`
-line names the probe that failed.
+Run the service once in the cluster and find its spans in ADX / Opik by `gernas.agent_run_id`.
+Locally, `GERNAS_EXPORTER=jsonl` writes the same spans to `logs/telemetry.jsonl`.
 
 At the APIM edge, the subscription key travels as a header, never in the file:
 
@@ -328,29 +266,6 @@ GERNAS_OTLP_HEADERS=Ocp-Apim-Subscription-Key=<key>
 ```
 
 ---
-
-## Step 10 — check what the dashboards will show
-
-```powershell
-gernas config coverage
-```
-
-It prints one line per dashboard area and writes **`coverage-report.md`** next to your
-`gernas.yaml`: a table of what is covered, what is partial and what is missing, with the one
-change that closes each gap. Add `--strict` in CI to fail when an area is missing, or
-`--stdout` to print the Markdown instead of writing the file.
-
-```text
-dashboard coverage  ./gernas.yaml
-  [OK     ] Identity                    all five values set
-  [OK     ] Use-case volume, latency …  2 use case(s)
-  [PARTIAL] Cost                        model calls are traced but cost is null
-  [MISSING] Retrieval quality           no retrievers: entry
-  …
-  9 of 11 areas covered — 1 missing, 1 partial
-
-  wrote ./coverage-report.md
-```
 
 ## What you get
 
@@ -374,11 +289,11 @@ HMAC-tokenized; free text is PII-scrubbed; the Collector enforces the same rules
 
 | You see | Cause | Fix |
 |---|---|---|
-| `… is not in gernas.yaml … it would run untraced` | decorated name and entry name differ | rename the entry, or add it (`gernas init .` regenerates) |
+| `… is not in gernas.yaml … it would run untraced` | decorated name and entry name differ | rename the entry, or add it under its section |
 | every function warns, no spans | the SDK did not find the file | run from the folder holding `gernas.yaml`, or set `GERNAS_CONFIG_PATH` |
-| `telemetry is off — Invalid Gernas config` | the file is invalid | `gernas config validate gernas.yaml` |
+| `telemetry is off — Invalid Gernas config` | the file is invalid | `gernas check .` lists every problem |
 | `declared but never used` | an entry has no matching `@gernas.trace` | delete the entry or decorate the function |
-| a span is missing a value | that key is not in the entry | `gernas config explain <name>` |
+| a span is missing a value | that key is not in the entry | add it (every key is listed in `gernas.template.yaml`) |
 | two spans for one call | you decorated something an adapter already traces | remove the decorator, or pass `trace_tools=False` |
 
 ---
@@ -389,8 +304,7 @@ HMAC-tokenized; free text is PII-scrubbed; the Collector enforces the same rules
   privacy, pipeline, troubleshooting). Open it in a browser; it works offline.
 - **`src/gernas/README.md`** — the seven-step onboarding for a use-case owner.
 - **`src/gernas/gernas.template.yaml`** — every section and key, with comments.
-- **`gernas config reference`** (once published) / `gernas config explain <name>` — the same
-  reference, at the terminal.
+- **`gernas docs <framework>`** — the integration guide for one framework, at the terminal.
 
 ---
 

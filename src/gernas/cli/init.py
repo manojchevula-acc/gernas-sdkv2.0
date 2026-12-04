@@ -1,9 +1,11 @@
-"""``gernas init`` — write a starter ``gernas.yaml`` from the code.
+"""``gernas init`` — write a starter ``gernas.yaml``, no questions asked.
 
-Scans the project for ``@gernas.trace`` functions, guesses each one's kind from its
-name, and writes a valid file the developer then reviews. Every guessed entry is marked
-``# TODO: check`` so nothing guessed goes to production unseen. An existing file is
-never overwritten without ``--force``.
+The file is composed from the shipped template: the identity block (every value can be
+overridden by its ``GERNAS_*`` variable), the laptop exporter (``logs/telemetry.jsonl``),
+the model SDKs found in the code, and every component section. A ``@gernas.trace``
+function already in the code gets its own entry, filed by its name; a section with none
+gets one live EXAMPLE entry to rename. An existing file is never overwritten without
+``force`` (the menu asks first), and the previous file is kept as a backup.
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ import shutil
 import sys
 from datetime import UTC, datetime
 
-from gernas._version import __version__
 from gernas.settings import (
     _REQUIRED_BY_KIND,
     DEFAULT_CONFIG_FILE,
@@ -38,20 +39,6 @@ _GUESSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 _TOP_KEY = re.compile(r"^([a-z_]+):")
 
-_ORDER = (
-    "use_cases",
-    "agents",
-    "llms",
-    "embeddings",
-    "tools",
-    "retrievers",
-    "guardrails",
-    "content_safety",
-    "documents",
-    "steps",
-)
-
-
 def guess(name: str) -> tuple[str, tuple[str, ...]]:
     """``(section, entry lines)`` for a function name."""
     lowered = name.lower().split(".")[-1]
@@ -59,25 +46,6 @@ def guess(name: str) -> tuple[str, tuple[str, ...]]:
         if re.search(pattern, lowered):
             return section, lines
     return "steps", (f"step_type: {re.sub(r'[^a-z0-9_]', '_', lowered)}",)
-
-
-_SECTION_NOTES = {
-    "use_cases": "the request root: volume, latency, errors, success rate",
-    "agents": "steps, retries, loops, termination reason",
-    "tools": "latency, failures, dependency map",
-    "retrievers": "result count, empty rate, score",
-    "guardrails": "allow / deny / warn / escalate",
-    "llms": "model calls, tokens, cost",
-    "steps": "one entry per step inside a use case",
-    "memory": "memory operations",
-    "embeddings": "embedding calls",
-    "content_safety": "content safety decisions",
-    "documents": "document processing",
-    "hitl": "human-in-the-loop approvals",
-    "evaluation": "quality scores",
-    "planning": "planning steps",
-    "delegation": "agent-to-agent delegation",
-}
 
 
 def template_sections() -> dict[str, tuple[list[str], list[str]]]:
@@ -132,7 +100,7 @@ _EXAMPLE_NAMES = {
     "hitl": ("approve_payment", "approval"),
 }
 
-#: written on the first line of an example entry; ``gernas sync`` replaces an entry marked so
+#: written on the first line of an example entry
 EXAMPLE_MARK = "# EXAMPLE"
 
 #: the value that stands for the entry's own name
@@ -287,26 +255,6 @@ def _component_sections() -> list[str]:
     return [name for name in template_sections() if name not in _NOT_COMPONENT]
 
 
-#: the keys `gernas config explain` suggests when an entry leaves them out
-_OWNER_KEYS = {
-    "use_case": ("transaction_id", "failed_when", "business_outcome"),
-    "agent": ("failed_when",),
-    "tool": ("tool_type", "dependency", "failed_when"),
-    "retrieval": ("retrieval_strategy", "index_id", "failed_when"),
-    "llm": ("model_id", "failed_when"),
-    "embedding": ("model_id", "failed_when"),
-    "memory": ("failed_when",),
-    "step": ("failed_when",),
-    "planning": ("failed_when",),
-    "delegation": ("child_agent_id", "failed_when"),
-    "guardrail": ("failed_when",),
-    "content_safety": ("failed_when",),
-    "document": ("document_type", "failed_when"),
-    "hitl": ("hitl_outcome", "timeout_s"),
-    "context": ("transaction_id",),
-}
-
-
 def _entry(
     section: str,
     name: str,
@@ -424,49 +372,31 @@ def _by_section(
     return grouped
 
 
-#: written after an identity value the owner accepted without typing it
-DEFAULT_MARK = "# default — confirm with the platform team"
-
-
-def _fill_identity(body: list[str], identity: dict[str, str], unconfirmed: set[str] | None = None) -> list[str]:
-    """Replace the template's example defaults with the answers, keeping the env-var form.
-
-    A value in *unconfirmed* was a default nobody typed; it is marked so ``coverage``
-    and a reviewer can see that it still needs the registered value.
-    """
+def _fill_identity(body: list[str], identity: dict[str, str]) -> list[str]:
+    """Replace the template's example defaults with *identity*, keeping the env-var form."""
     out: list[str] = []
     for line in body:
         for key, value in identity.items():
             if line.startswith(f"  {key}: ${{"):
                 line = re.sub(r"(\$\{GERNAS_[A-Z_]+:-)[^}]*\}", lambda m, v=value: m.group(1) + v + "}", line)
-                if unconfirmed and key in unconfirmed:
-                    line = f"{line}   {DEFAULT_MARK}"
         out.append(line)
     return out
 
 
-def _export_block(
-    body: list[str], exporter: str, transport: str, endpoint: str | None
-) -> list[str]:
-    """The template's export block with only the keys the chosen destination uses active."""
+def _export_block(body: list[str]) -> list[str]:
+    """The template's export block for the laptop default: ``logs/telemetry.jsonl``.
+
+    The OTLP keys stay in the file, commented, for the deployment to switch on (or to set
+    through ``GERNAS_EXPORTER`` / ``GERNAS_OTLP_ENDPOINT`` without editing the file).
+    """
     out: list[str] = []
     for line in body:
         found = re.match(r"^  ([a-z_]+):", line)
         if not found:
             out.append(line)
-            continue
-        key = found.group(1)
-        if key == "exporter":
-            out.append(f"  exporter: ${{GERNAS_EXPORTER:-{exporter}}}")
-        elif key == "jsonl_path" and exporter == "jsonl":
-            out.append(line)
-        elif key == "otlp_transport" and exporter == "otlp":
-            out.append(f"  otlp_transport: ${{GERNAS_OTLP_TRANSPORT:-{transport}}}")
-        elif key == "otlp_endpoint" and exporter == "otlp":
-            out.append(f"  otlp_endpoint: ${{GERNAS_OTLP_ENDPOINT:-{endpoint or 'http://127.0.0.1:4317'}}}")
-        elif key.startswith("otlp_") and exporter == "otlp":
-            out.append(line)
-        elif key in {"sampling_rate", "metric_interval_ms"} and exporter != "off":
+        elif found.group(1) == "exporter":
+            out.append("  exporter: ${GERNAS_EXPORTER:-jsonl}")
+        elif found.group(1) in {"jsonl_path", "sampling_rate", "metric_interval_ms"}:
             out.append(line)
         else:
             out.append("  # " + line.strip())
@@ -484,14 +414,12 @@ def _fill_clients(body: list[str], clients: list[str]) -> list[str]:
     return out
 
 
-def _header(note: str, stamp: bool) -> list[str]:
-    lines = [note]
-    if stamp:
-        lines.append(f"# generated by gernas-telemetry {__version__} on {datetime.now(UTC):%Y-%m-%d}")
-    return lines + [
+def _header(note: str) -> list[str]:
+    return [
+        note,
         "#",
-        "#   check  : gernas config check .        (code and this file together)",
-        "#   explain: gernas config explain <name> (what one function will record)",
+        "#   check: gernas check .   (this file and the code together)",
+        "#   docs : gernas docs      (how to instrument your framework)",
         "#",
         "# Secrets never go here — they stay in environment variables.",
         "# This file is a subset of gernas.template.yaml, which ships with the package:",
@@ -499,8 +427,18 @@ def _header(note: str, stamp: bool) -> list[str]:
     ]
 
 
-def render(names: list[str], project: str) -> str:
-    """The file written by ``gernas init .`` — composed from the shipped template."""
+def render(
+    names: list[str],
+    project: str,
+    llm_clients: list[str] | None = None,
+    functions: set[str] = frozenset(),
+) -> str:
+    """The file written by ``gernas init`` — composed from the shipped template.
+
+    *names* (the decorated functions) get entries; every other section gets one live
+    example, left out when its name is one of the project's *functions*, so an example
+    never configures real code.
+    """
     slug = re.sub(r"[^a-z0-9-]+", "-", project.lower()).strip("-") or "my-service"
     blocks = template_sections()
     identity = {
@@ -510,95 +448,22 @@ def render(names: list[str], project: str) -> str:
         "business_domain": "TODO_business_domain",
         "environment": "local",
     }
-    out = _header("# Gernas SDK config file — generated by `gernas init`. Review every `TODO: check`.", stamp=False)
+    out = _header("# Gernas SDK config file — generated by `gernas init`. Review every `TODO`.")
     out += ["", "schema_version: 1"]
     out += ["", *blocks["application"][0][:3], *_fill_identity(blocks["application"][1], identity)]
-    out += ["", *blocks["export"][0][:3], *_export_block(blocks["export"][1], "jsonl", "grpc", None)]
-    out += ["", *blocks["auto"][0][:3], *_fill_clients(blocks["auto"][1], ["azure_openai"])]
-    out += _component_sections_text(_by_section(names))
+    out += ["", *blocks["export"][0][:3], *_export_block(blocks["export"][1])]
+    out += ["", *blocks["auto"][0][:3], *_fill_clients(blocks["auto"][1], llm_clients or ["azure_openai"])]
+    out += [
+        "",
+        "# Every section below lists every key you can set. An entry marked EXAMPLE is live",
+        "# config: rename it to your function and change its values, or delete it. Delete the",
+        "# keys you do not need. REQUIRED keys must stay — without them the function runs untraced.",
+        "# A value is fixed (tool_type: api), read from an argument ({from_arg: message.id}) or",
+        "# read from the result ({from_result: status}). A RULE is {field: <path>, <condition>: <value>}",
+        "# with one of: equals, not_equals, in, present, empty, gte, lte.",
+    ]
+    out += _component_sections_text(_by_section(names), set(functions) | set(names))
     return "\n".join(out) + "\n"
-
-
-_PROFILES: tuple[tuple[str, str, str | None], ...] = (
-    (
-        "1",
-        "LangGraph graph",
-        'graph = gernas.track_langgraph(graph, agent_id="<id>", agent_type="orchestrator", provider="azure_openai")',
-    ),
-    (
-        "2",
-        "LangChain chain",
-        'chain = gernas.track_langchain(chain, agent_id="<id>", agent_type="worker", provider="azure_openai")',
-    ),
-    (
-        "3",
-        "Microsoft Agent Framework agent",
-        'middleware=gernas.track_agent_framework("<id>", agent_type="worker", provider="azure_openai")',
-    ),
-    ("4", "FastAPI / HTTP API", None),
-    ("5", "Service Bus / queue worker", None),
-    ("6", "Batch job", None),
-    ("7", "Plain Python (no framework)", None),
-)
-
-_EXPORTS: tuple[tuple[str, str, str, str | None, str | None], ...] = (
-    ("1", "This laptop — write logs/telemetry.jsonl", "jsonl", None, None),
-    ("2", "This laptop — print spans to the console", "console", None, None),
-    (
-        "3",
-        "AKS — the Collector (gernas-otel-agent:4318)",
-        "otlp",
-        "http",
-        "http://gernas-otel-agent.{namespace}.svc.cluster.local:4318",
-    ),
-    ("4", "APIM edge", "otlp", "http", None),
-)
-
-_CLIENTS = {"1": "azure_openai", "2": "openai", "3": "anthropic", "4": "bedrock"}
-
-_PRESETS = {
-    "langgraph": "1",
-    "langchain": "2",
-    "maf": "3",
-    "fastapi": "4",
-    "queue": "5",
-    "batch": "6",
-    "plain": "7",
-}
-
-_CLIENT_KEYS = {name: key for key, name in _CLIENTS.items()}
-
-_EXPORTS_BY_KEY = {key: rest for key, *rest in _EXPORTS}
-
-_EXPORT_NAMES = {"jsonl": "1", "console": "2", "otlp": "3", "apim": "4"}
-
-
-def _ask(prompt: str, default: str = "") -> str:
-    """One answer; Enter keeps *default*. EOF ends the wizard with the defaults."""
-    suffix = f" [{default}]" if default else ""
-    try:
-        answer = input(f"  {prompt}{suffix}: ").strip()
-    except EOFError:
-        print()
-        return default
-    return answer or default
-
-
-def _choose(title: str, options: tuple[tuple[str, ...], ...], default: str) -> str:
-    print(f"\n  {title}\n")
-    for option in options:
-        print(f"   {option[0]}  {option[1]}")
-    return _ask("Choose", default)
-
-
-def _clients(answer: str) -> list[str]:
-    """``1,3`` -> ``["azure_openai", "anthropic"]``; ``0`` or empty -> ``[]``."""
-    picked: list[str] = []
-    for part in answer.replace(" ", ",").split(","):
-        name = _CLIENTS.get(part.strip())
-        if name and name not in picked:
-            picked.append(name)
-    return picked
 
 
 def _backup(path: str) -> str | None:
@@ -611,230 +476,6 @@ def _backup(path: str) -> str | None:
     return backup
 
 
-def _slug(project: str) -> str:
-    return re.sub(r"[^a-z0-9-]+", "-", project.lower()).strip("-") or "my-service"
-
-
-def render_profile(
-    *,
-    project: str,
-    profile: str,
-    export: str,
-    endpoint: str | None,
-    identity: dict[str, str],
-    llm_clients: list[str],
-    names: list[str],
-    unconfirmed: set[str] | None = None,
-    roots: set[str] | None = None,
-    functions: set[str] | None = None,
-    arguments: dict[str, str] | None = None,
-) -> str:
-    """The ``gernas.yaml`` for one set of answers, composed from the shipped template.
-
-    Every component section is written with every key the owner can supply, as live
-    YAML: the scanned functions as entries, else one example entry per section. An
-    example whose name is one of the project's *functions* is left out, so it never
-    configures real code. *arguments* maps a function to its first argument.
-    """
-    blocks = template_sections()
-    adapter = dict((key, hint) for key, _, hint in _PROFILES)[profile]
-    _label, exporter, transport, _endpoint = dict((key, rest) for key, *rest in _EXPORTS)[export]
-
-    out = _header("# Gernas SDK config file — generated by `gernas init` (guided set-up).", stamp=True)
-    out += ["", "schema_version: 1"]
-    out += ["", *blocks["application"][0][:3], *_fill_identity(blocks["application"][1], identity, unconfirmed)]
-    out += ["", *blocks["export"][0][:3], *_export_block(blocks["export"][1], exporter, transport, endpoint)]
-    out += ["", *blocks["auto"][0][:3], *_fill_clients(blocks["auto"][1], llm_clients)]
-
-    if adapter:
-        out += [
-            "",
-            "# The adapter instruments the run, its steps, its model calls and its tool calls:",
-            f"#     {adapter}",
-        ]
-        if names:
-            out += [
-                "#",
-                "# You also decorated these functions yourself, so each needs an entry — otherwise",
-                "# they would run untraced. Add more only for a call the adapter cannot see.",
-            ]
-        else:
-            out += [
-                "#",
-                "# No @gernas.trace functions were found, so the sections below hold examples only.",
-                "# Keep an entry only for a call the adapter cannot see.",
-            ]
-
-    grouped = _by_section(names, roots or set(), arguments)
-    if not adapter and not grouped:
-        out += [
-            "",
-            "# No @gernas.trace functions were found yet. Run `gernas instrument .` (menu step 2) to",
-            "# decorate your entry point, then `gernas sync .` (menu step 3) adds its entry here.",
-        ]
-    out += [
-        "",
-        "# Every section below lists every key you can set. An entry marked EXAMPLE is live",
-        "# config: rename it to your function and change its values, or delete it. Delete the",
-        "# keys you do not need. REQUIRED keys must stay — without them the function runs untraced.",
-        "# A value is fixed (tool_type: api), read from an argument ({from_arg: message.id}) or",
-        "# read from the result ({from_result: status}). A RULE is {field: <path>, <condition>: <value>}",
-        "# with one of: equals, not_equals, in, present, empty, gte, lte.",
-    ]
-    out += _component_sections_text(grouped, functions or set())
-    return "\n".join(out) + "\n"
-
-
-def _clients_from_names(text: str) -> list[str]:
-    """``azure_openai,openai`` -> ``["azure_openai", "openai"]``; ``none`` -> ``[]``."""
-    picked: list[str] = []
-    for part in text.replace(" ", ",").split(","):
-        name = part.strip()
-        if name and name != "none" and name in _CLIENT_KEYS and name not in picked:
-            picked.append(name)
-    return picked
-
-
-def guided(
-    source: str = ".",
-    *,
-    force: bool = False,
-    preset: str | None = None,
-    export: str | None = None,
-    llm: str | None = None,
-    identity: dict[str, str] | None = None,
-    namespace: str | None = None,
-    otlp_endpoint: str | None = None,
-    yes: bool = False,
-) -> int:
-    """Write a ``gernas.yaml`` from the answers; ask only for what was not supplied.
-
-    The defaults come from the code: the framework, the model SDK and the entry points
-    are detected first, so pressing Enter through the questions gives a file that fits.
-    """
-    from gernas.cli.guide import next_steps
-    from gernas.cli.project import detect
-
-    project_name = os.path.basename(os.path.abspath(source))
-    output = os.path.join(source, DEFAULT_CONFIG_FILE)
-    if os.path.exists(output) and not force:
-        print(f"gernas init: {output} already exists (use --force to overwrite)", file=sys.stderr)
-        return 1
-
-    found = detect(source)
-    detected_profile = _PRESETS[found.profile]
-    given = identity or {}
-    if not yes:
-        print("\n  Set up telemetry — a few questions, then a file you can read.")
-        seen = ", ".join(found.labels) or "no framework (plain Python)"
-        models = ", ".join(found.llm_clients) or "none found"
-        print(f"  Found in your code: {seen} · model SDK: {models} · {len(found.roots)} entry point(s)")
-        print("  Each [default] is what the code shows — press Enter to keep it.")
-    profile = (
-        _PRESETS[preset]
-        if preset
-        else (detected_profile if yes else _choose("What does your service run?", _PROFILES, detected_profile))
-    )
-    if profile not in {key for key, _, _ in _PROFILES}:
-        profile = detected_profile
-    export_key = (
-        _EXPORT_NAMES[export]
-        if export
-        else ("1" if yes else _choose("Where should telemetry go first? (start on this laptop)", _EXPORTS, "1"))
-    )
-    if export_key not in _EXPORTS_BY_KEY:
-        export_key = "1"
-    endpoint: str | None = None
-    if export_key == "3":
-        where = namespace or ("gernas-telemetry" if yes else _ask("Kubernetes namespace", "gernas-telemetry"))
-        endpoint = str(_EXPORTS[2][4]).format(namespace=where)
-    elif export_key == "4":
-        endpoint = otlp_endpoint or ("https://<apim>/otlp" if yes else _ask("APIM OTLP endpoint", "https://<apim>/otlp"))
-
-    slug = _slug(project_name)
-    defaults = {
-        "service_name": slug,
-        "application_id": slug,
-        "use_case_id": "UC-" + re.sub(r"[^A-Z0-9]+", "_", project_name.upper()).strip("_"),
-        "business_domain": "trade_finance",
-        "environment": "dev",
-    }
-    questions = {
-        "service_name": "service name",
-        "application_id": "application id",
-        "use_case_id": "use case id",
-        "business_domain": "business domain",
-        "environment": "environment (local/dev/uat/prod)",
-    }
-    if not yes:
-        print("\n  Identity — stamped on every span. Ask the platform team for the registered values;")
-        print("  a value you keep as the default is marked in the file so it is not forgotten.")
-    identity_out: dict[str, str] = {}
-    unconfirmed: set[str] = set()
-    for key, question in questions.items():
-        if given.get(key):
-            identity_out[key] = given[key]
-        elif yes:
-            identity_out[key] = defaults[key]
-            unconfirmed.add(key)
-        else:
-            identity_out[key] = _ask(question, defaults[key])
-            if identity_out[key] == defaults[key]:
-                unconfirmed.add(key)
-    unconfirmed.discard("environment")  # "dev" is a real answer on a laptop
-
-    detected_clients = ",".join(_CLIENT_KEYS[c] for c in found.llm_clients if c in _CLIENT_KEYS) or "0"
-    if llm is not None:
-        llm_clients = _clients_from_names(llm)
-    else:
-        if not yes:
-            print("\n  Which model SDKs does your code call?  1 azure_openai  2 openai  3 anthropic  4 bedrock  0 none")
-            print("  Calls through these SDKs are traced with no code (tokens, latency, model).")
-        llm_clients = _clients(detected_clients if yes else _ask("Choose (comma-separated)", detected_clients))
-
-    from gernas.cli.sync import _first_argument
-
-    roots = {r.name for r in found.roots}
-    traced = [s for s in found.traced if s.decorator == "trace"]
-    names = list(dict.fromkeys(s.explicit_name or s.function for s in traced))
-    arguments = {}
-    for site in traced:
-        argument = _first_argument(found, site.qualified, site.function)
-        if argument:
-            arguments.setdefault(site.explicit_name or site.function, argument)
-    functions = {name.split(".")[-1] for name in getattr(found, "functions", {})}
-    text = render_profile(
-        project=project_name,
-        profile=profile,
-        export=export_key,
-        endpoint=endpoint,
-        identity=identity_out,
-        llm_clients=llm_clients,
-        names=names,
-        unconfirmed=unconfirmed,
-        roots=roots,
-        functions=functions | set(names),
-        arguments=arguments,
-    )
-    backup = _backup(output) if force else None
-    with open(output, "w", encoding="utf-8") as stream:
-        stream.write(text)
-    if backup:
-        print(f"  kept the previous file as {backup}")
-
-    label = dict((key, text) for key, text, _ in _PROFILES)[profile]
-    exporter = dict((key, rest[1]) for key, *rest in _EXPORTS)[export_key]
-    print(f"\n  created {output}   ({label} · exporter {exporter} · {len(llm_clients)} model client(s))")
-    if unconfirmed:
-        print(f"  still the default — confirm with the platform team: {', '.join(sorted(unconfirmed))}")
-    for problem in validate(output, environ={}):
-        print(f"  TODO {problem}")
-    print()
-    for line in next_steps(found):
-        print(f"  {line}")
-    return 0
-
-
 TEMPLATE_NAME = "gernas" + ".template.yaml"
 
 
@@ -845,83 +486,37 @@ def template_text() -> str:
     return files("gernas").joinpath(TEMPLATE_NAME).read_text(encoding="utf-8")
 
 
-def main(argv: list[str] | None = None) -> int:
-    from gernas.cli.scan import scan
+def run(source: str = ".", *, force: bool = False) -> int:
+    """Write ``<source>/gernas.yaml``. An existing file is kept unless *force* (then backed up)."""
+    from gernas.cli.project import detect
 
-    ap = argparse.ArgumentParser(prog="gernas init", description="write a starter gernas.yaml from the code")
-    ap.add_argument("source", nargs="?", default=".", help="project directory (default: .)")
-    ap.add_argument("--output", help=f"default: <source>/{DEFAULT_CONFIG_FILE}")
-    ap.add_argument("--force", action="store_true", help="overwrite an existing file")
-    ap.add_argument(
-        "--template",
-        action="store_true",
-        help="write the starter template (required blocks, one commented example per section) instead of scanning",
-    )
-    ap.add_argument("--preset", choices=sorted(_PRESETS), help="non-interactive: the framework to configure")
-    ap.add_argument("--export", choices=sorted(_EXPORT_NAMES), help="non-interactive: jsonl | console | otlp | apim")
-    ap.add_argument("--llm", help="non-interactive: azure_openai,openai,anthropic,bedrock or none")
-    ap.add_argument("--service-name")
-    ap.add_argument("--application-id")
-    ap.add_argument("--use-case-id")
-    ap.add_argument("--business-domain")
-    ap.add_argument("--environment")
-    ap.add_argument("--namespace", help="with --export otlp: the Kubernetes namespace of the Collector")
-    ap.add_argument("--otlp-endpoint", help="with --export apim: the APIM OTLP endpoint")
-    ap.add_argument("--yes", action="store_true", help="take the defaults for anything not given")
-    args = ap.parse_args(argv)
-
-    output = args.output or os.path.join(args.source, DEFAULT_CONFIG_FILE)
-    if os.path.exists(output) and not args.force:
-        print(f"gernas init: {output} already exists (use --force to overwrite)", file=sys.stderr)
+    output = os.path.join(source, DEFAULT_CONFIG_FILE)
+    if os.path.exists(output) and not force:
+        print(f"  {output} already exists — nothing written (gernas init --force overwrites it)", file=sys.stderr)
         return 1
-    if args.template:
-        backup = _backup(output) if args.force else None
-        with open(output, "w", encoding="utf-8") as stream:
-            stream.write(template_text())
-        if backup:
-            print(f"kept the previous file as {backup}")
-        print(f"created {output} from the commented template")
-        print("next: fill in application:, keep only the sections you use, rename entries to your function names,")
-        print("      then run `gernas config check .`")
-        return 0
-    identity = {
-        "service_name": args.service_name,
-        "application_id": args.application_id,
-        "use_case_id": args.use_case_id,
-        "business_domain": args.business_domain,
-        "environment": args.environment,
-    }
-    if any([args.preset, args.export, args.llm, args.yes, args.namespace, args.otlp_endpoint, *identity.values()]):
-        return guided(
-            args.source,
-            force=args.force,
-            preset=args.preset,
-            export=args.export,
-            llm=args.llm,
-            identity={k: v for k, v in identity.items() if v},
-            namespace=args.namespace,
-            otlp_endpoint=args.otlp_endpoint,
-            yes=args.yes,
-        )
-    sites = [s for s in scan(args.source) if s.decorator == "trace"]
-    names = list(dict.fromkeys(s.explicit_name or s.function for s in sites))
-    text = render(names, os.path.basename(os.path.abspath(args.source)))
-    backup = _backup(output) if args.force else None
+    project = detect(source)
+    names = list(dict.fromkeys(s.explicit_name or s.function for s in project.traced if s.decorator == "trace"))
+    functions = {name.split(".")[-1] for name in project.functions}
+    text = render(names, os.path.basename(os.path.abspath(source)), project.llm_clients, functions)
+    backup = _backup(output) if force else None
     with open(output, "w", encoding="utf-8") as stream:
         stream.write(text)
     if backup:
-        print(f"kept the previous file as {backup}")
-    problems = validate(output, environ={})
-    counts: dict[str, int] = {}
-    for name in names:
-        section = guess(name)[0]
-        counts[section] = counts.get(section, 0) + 1
-    summary = ", ".join(f"{n} {s}" for s, n in counts.items()) or "no @gernas.trace functions found yet"
-    print(f"created {output} ({summary})")
-    for problem in problems:
+        print(f"  kept the previous file as {backup}")
+    print(f"  created {output}")
+    for problem in validate(output, environ={}):
         print(f"  TODO {problem}")
-    print("next: review every 'TODO: check', then run `gernas config check .`")
+    print("  next: fill in application: (ask the platform team for the registered ids),")
+    print("        rename or delete the EXAMPLE entries, then run Check my setup (gernas check .)")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="gernas init", description="write a starter gernas.yaml")
+    ap.add_argument("source", nargs="?", default=".", help="project directory (default: .)")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing file (a backup is kept)")
+    args = ap.parse_args(argv)
+    return run(args.source, force=args.force)
 
 
 if __name__ == "__main__":

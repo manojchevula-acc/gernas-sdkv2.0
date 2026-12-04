@@ -1,8 +1,7 @@
 # gernas.yaml for examples/yaml_quickstart/app.py — the ONLY telemetry config of the app.
 #
 #   python examples/yaml_quickstart/app.py          (prints spans to the console)
-#   gernas config check examples/yaml_quickstart     (code + this file together)
-#   gernas config explain answer_question --config examples/yaml_quickstart/gernas.yaml
+#   gernas check examples/yaml_quickstart            (code + this file together)
 
 schema_version: 1
 

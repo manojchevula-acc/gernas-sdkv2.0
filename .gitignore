@@ -46,11 +46,7 @@ tests/unit/*
 !tests/unit/test_patching.py
 !tests/unit/test_tracking.py
 !tests/unit/test_template.py
-!tests/unit/test_cli_menu.py
-!tests/unit/test_init_guided.py
-!tests/unit/test_coverage.py
-!tests/unit/test_schema.py
-!tests/unit/test_instrument.py
+!tests/unit/test_cli.py
 !examples/
 examples/*
 !scripts/

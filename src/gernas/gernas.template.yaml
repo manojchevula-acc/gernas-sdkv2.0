@@ -26,15 +26,14 @@
 #
 #  HOW TO USE IT — six steps
 #    1. Copy this file to your project root as `gernas.yaml`
-#         (or run `gernas` and choose 1 — it writes every section with every key you can set,
-#          or run:  gernas init . --template for the whole thing)
+#         (or run `gernas` and choose 1 Initialise — it writes every section with every
+#          key you can set; `gernas` 3 Documentation shows your framework's adapter)
 #    2. Fill in `application:` — the five ids are MANDATORY.
 #    3. Walk through ONE request in your code and list the functions that answer
 #       "who did what": the entry point, the agents, the external calls.
 #    4. Uncomment / rename the example entry in the matching section, and put
 #       `@gernas.trace` on that function. The section decides the span name.
-#    5. Check it:   gernas config check .
-#                   gernas config explain <name>
+#    5. Check it:   gernas check .      (or `gernas` and choose 2 Check my setup)
 #    6. Run your app. On the first traced call the SDK starts itself, and it flushes
 #       when the process exits.
 #
@@ -132,7 +131,7 @@
 #  WHICH KEY FILLS WHICH DASHBOARD PANEL
 # ═══════════════════════════════════════════════════════════════════════════════
 #
-#  These are the eleven panels `gernas config coverage` checks. If a panel is empty,
+#  These are the eleven dashboard panels. If a panel is empty,
 #  the right-hand column is the key that fills it — nothing else does.
 #
 #   Panel                                   | Fill it with
@@ -148,9 +147,6 @@
 #   Retrieval quality (hits, empty rate)    | retrievers: <entry> + top_k, ranking_score
 #   Guardrails (allow / deny / escalate)    | guardrails: <entry> + policy_id
 #   Business outcome (success rate)         | use_cases.<entry>.business_outcome + failed_when
-#
-#  Run `gernas config coverage` to see this list against your file, with the one
-#  change that closes each gap.
 #
 # ═══════════════════════════════════════════════════════════════════════════════
 #  ADAPTERS — LangGraph, LangChain, Microsoft Agent Framework
@@ -443,7 +439,7 @@ defaults: {}
 #  NAMES — an approved list of component names (optional governance).
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD: only if your platform publishes an approved-names file.
-#  WHY: with a registry, `gernas config check` fails when a name in this file is not
+#  WHY: with a registry, `gernas check` fails when a name in this file is not
 #  approved — this is how several teams keep agent ids consistent.
 #  Default when omitted: names are not checked.
 names:
@@ -1094,7 +1090,7 @@ hitl: {}
 #        gernas.yaml, or set GERNAS_CONFIG_PATH.
 #
 #  "telemetry is off — Invalid Gernas config"
-#        The file itself is invalid. Run: gernas config validate gernas.yaml
+#        The file itself is invalid. Run: gernas check .
 #        Every problem is reported together.
 #
 #  "declared but never used"
@@ -1102,8 +1098,8 @@ hitl: {}
 #        (This is a warning, not an error — but it means the file is drifting.)
 #
 #  a span is missing an attribute
-#        That key is not in the entry. Run: gernas config explain <name> — it shows
-#        every value and where it comes from (file, request, SDK, or the call).
+#        That key is not in the entry. Add it — every key is listed in the section
+#        tables above (a value can be fixed, {from_arg: ...} or {from_result: ...}).
 #
 #  two spans for one call
 #        You decorated something an adapter already traces (a LangGraph node, a
@@ -1124,12 +1120,10 @@ hitl: {}
 # ═══════════════════════════════════════════════════════════════════════════════
 #  CHECK IT
 # ═══════════════════════════════════════════════════════════════════════════════
-#    gernas config validate gernas.yaml     the file on its own; every problem at once
-#    gernas config show gernas.yaml         effective values + the kind of every component
-#    gernas config check .                  code + file together (the CI gate)
-#    gernas config explain <name>           exactly what one function will record
-#    gernas doctor                          configuration, Collector reachability,
-#                                           a test span and the context it carries
+#    gernas check .        this file and the code together; every problem at once,
+#                          exit 1 on errors (the CI gate)
+#    gernas docs <name>    how to instrument one framework: langgraph | langchain |
+#                          agent_framework | fastapi | servicebus | python
 #
 #  THE MINIMUM VIABLE FILE — if you add nothing else, this is enough to get traces:
 #

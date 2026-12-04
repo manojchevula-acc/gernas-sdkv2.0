@@ -17,7 +17,7 @@ envelope: [BUSINESS_DOMAIN, USE_CASE_ID, APPLICATION_ID, ENVIRONMENT, OPERATION,
 run_context: [AGENT_ID, AGENT_RUN_ID]
 resource: [SDK_VERSION, BUSINESS_DOMAIN, USE_CASE_ID, APPLICATION_ID, ENVIRONMENT]
 
-# Mandatory blueprint context `gernas doctor` verifies on its test agent run.
+# Mandatory blueprint context every agent run carries (Blueprint §2).
 doctor_context: [BUSINESS_DOMAIN, USE_CASE_ID, APPLICATION_ID, AGENT_ID, AGENT_NAME, AGENT_VERSION, AGENT_TYPE, AGENT_RUN_ID, ENVIRONMENT, EXECUTION_STATUS, TERMINATION_REASON, SDK_VERSION]
 
 spans:

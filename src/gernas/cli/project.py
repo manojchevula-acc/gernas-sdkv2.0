@@ -1,9 +1,8 @@
 """What kind of project this is — read from the source, nothing imported or run.
 
-Every guided step (``init``, ``instrument``, ``sync``, ``coverage``, ``guide`` and the
-menu) asks the same questions: which framework, which model SDK, where does a request
-enter, where is the graph built. They all read the answers from :func:`detect`, so the
-steps cannot disagree about the project.
+``gernas check`` uses it to report framework-specific instrumentation that is missing
+(an adapter, a request root without ``@gernas.trace``); ``gernas docs`` uses it to
+pre-select the framework guide.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from pathlib import Path
 
 from gernas.cli.scan import SKIP_DIRS, TraceSite, is_trace_decorator, scan
 
-#: top-level import -> framework key. Order matters for :attr:`Project.profile`.
+#: top-level import -> framework key
 _FRAMEWORK_IMPORTS = {
     "langgraph": "langgraph",
     "langchain": "langchain",
@@ -37,30 +36,6 @@ FRAMEWORK_LABELS = {
     "servicebus": "Service Bus",
 }
 
-#: framework -> the ``gernas init --preset`` it maps to, in priority order
-_PROFILE_ORDER = (
-    ("langgraph", "langgraph"),
-    ("agent_framework", "maf"),
-    ("langchain", "langchain"),
-    ("servicebus", "queue"),
-    ("fastapi", "fastapi"),
-)
-
-_RETRIEVAL_IMPORTS = ("azure.search", "chromadb", "faiss", "qdrant_client", "pinecone", "weaviate", "pgvector")
-_GUARDRAIL_IMPORTS = ("azure.ai.contentsafety", "presidio_analyzer", "presidio_anonymizer", "guardrails")
-_TOOL_IMPORTS = (
-    "requests",
-    "httpx",
-    "aiohttp",
-    "azure.cosmos",
-    "azure.storage",
-    "pyodbc",
-    "sqlalchemy",
-    "psycopg",
-    "psycopg2",
-    "pymongo",
-    "redis",
-)
 _ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "api_route", "websocket", "route"}
 _ADAPTERS = ("track_langgraph", "track_langchain", "track_agent_framework")
 
@@ -94,19 +69,16 @@ class Root:
 
 @dataclass(frozen=True)
 class Build:
-    """A single-line expression the adapter wraps or extends (``g.compile()``, ``Agent(...)``)."""
+    """Where the adapter goes: ``g.compile()``, ``Agent(...)`` or a ``prompt | llm`` chain."""
 
     path: Path
     line: int
-    col: int  # character offset, not bytes
-    end_col: int
-    text: str
     framework: str
 
 
 @dataclass
 class Project:
-    """Everything the guided steps need to know about the code."""
+    """What check and docs need to know about the code."""
 
     root: Path
     frameworks: list[str] = field(default_factory=list)
@@ -116,19 +88,6 @@ class Project:
     adapter: str | None = None  # "track_langgraph in app/graph.py"
     traced: list[TraceSite] = field(default_factory=list)
     functions: dict[str, list[tuple[Path, ast.FunctionDef | ast.AsyncFunctionDef]]] = field(default_factory=dict)
-    calls: dict[str, set[str]] = field(default_factory=dict)  # function -> plain names it calls
-    retrieval: bool = False
-    guardrail: bool = False
-    tool: bool = False
-    files: int = 0
-
-    @property
-    def profile(self) -> str:
-        """The ``--preset`` that fits best: ``langgraph`` … ``plain``."""
-        for key, preset in _PROFILE_ORDER:
-            if key in self.frameworks:
-                return preset
-        return "batch" if any(r.why == "called from __main__" for r in self.roots) else "plain"
 
     @property
     def agentic(self) -> bool:
@@ -138,11 +97,6 @@ class Project:
     def labels(self) -> list[str]:
         return [FRAMEWORK_LABELS[f] for f in self.frameworks]
 
-    @property
-    def is_traced(self) -> bool:
-        """True when running the code would produce at least one GERNAS span of its own."""
-        return bool([s for s in self.traced if s.decorator == "trace"]) or self.adapter is not None
-
     def rel(self, path: Path) -> str:
         try:
             return str(path.relative_to(self.root))
@@ -151,7 +105,7 @@ class Project:
 
 
 def python_files(root: Path) -> list[Path]:
-    """Project files the guided steps read: no tests, no virtualenvs, no build output."""
+    """Project files that are read: no tests, no virtualenvs, no build output."""
     if root.is_file():
         return [root]
     out: list[Path] = []
@@ -332,23 +286,12 @@ def _called(node: ast.AST) -> set[str]:
     return names
 
 
-def _char_col(line: str, byte_col: int) -> int:
-    """AST columns are UTF-8 byte offsets; editing needs character offsets."""
-    return len(line.encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
-
-
-def _builds(tree: ast.AST, lines: list[str], path: Path, frameworks: set[str]) -> list[Build]:
+def _builds(tree: ast.AST, path: Path, frameworks: set[str]) -> list[Build]:
     """Where the adapter goes: ``<graph>.compile()``, ``Agent(...)`` or a ``prompt | llm`` chain."""
     out: list[Build] = []
 
     def single(node: ast.expr, framework: str) -> None:
-        start, end = node.lineno, node.end_lineno  # type: ignore[attr-defined]
-        if start != end or start > len(lines):
-            return
-        line = lines[start - 1]
-        col = _char_col(line, node.col_offset)
-        end_col = _char_col(line, node.end_col_offset)  # type: ignore[arg-type]
-        out.append(Build(path, start, col, end_col, line[col:end_col], framework))
+        out.append(Build(path, node.lineno, framework))
 
     for node in ast.walk(tree):
         if "langgraph" in frameworks and isinstance(node, ast.Call):
@@ -403,7 +346,7 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
     project = Project(root=root if root.is_dir() else root.parent)
     frameworks: set[str] = set()
     clients: list[str] = []
-    parsed: list[tuple[Path, ast.Module, list[str], set[str]]] = []
+    parsed: list[tuple[Path, ast.Module, set[str]]] = []
 
     for path in python_files(root):
         try:
@@ -411,7 +354,6 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
             tree = ast.parse(text, filename=str(path))
         except (OSError, SyntaxError, ValueError):
             continue
-        project.files += 1
         imports = _imports(tree)
         names = _imported_names(tree)
         local = {fw for module, fw in _FRAMEWORK_IMPORTS.items() if module in imports}
@@ -419,20 +361,17 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
         for client in _clients(imports, names, text):
             if client not in clients:
                 clients.append(client)
-        project.retrieval |= any(m in imports for m in _RETRIEVAL_IMPORTS) or "vectorstores" in text
-        project.guardrail |= any(m in imports for m in _GUARDRAIL_IMPORTS)
-        project.tool |= any(m in imports for m in _TOOL_IMPORTS)
         if project.adapter is None:
             for adapter in _ADAPTERS:
                 if f"{adapter}(" in text:
                     project.adapter = f"{adapter} in {project.rel(path)}"
                     break
-        parsed.append((path, tree, text.splitlines(), local))
+        parsed.append((path, tree, local))
 
     main_calls: list[tuple[Path, str]] = []
     top_level: set[tuple[Path, int]] = set()
     module_functions: dict[Path, dict[str, ast.AST]] = {}
-    for path, tree, lines, local in parsed:
+    for path, tree, local in parsed:
         main_calls += [(path, name) for name in _main_calls(tree)]
         table = _route_table(tree) if "fastapi" in local else {}
         module_functions[path] = {q: n for q, n in _functions(tree) if "." not in q}
@@ -443,12 +382,7 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
                 top_level.add((path, node.lineno))
             if plain != qualified:
                 project.functions.setdefault(plain, []).append((path, node))
-            project.calls.setdefault(plain, set()).update(_called(node))
             lowered = plain.lower()
-            if re.search(r"retriev|search|vector", lowered):
-                project.retrieval = True
-            if re.search(r"guard|pii|moderat|policy_check", lowered):
-                project.guardrail = True
             route = _route(node) if "fastapi" in local else None
             if not route and plain == qualified:
                 route = table.get(qualified)  # Route("/p", handler) — module-level handlers only
@@ -456,7 +390,7 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
                 project.roots.append(Root(path, node.lineno, qualified, route, _has_trace(node)))
             elif "servicebus" in local and re.search(r"handle|process|on_message|receive", lowered):
                 project.roots.append(Root(path, node.lineno, qualified, "Service Bus handler", _has_trace(node)))
-        project.builds += _builds(tree, lines, path, local)
+        project.builds += _builds(tree, path, local)
 
     # A function called from __main__ is the root of a job — but only when the project has no
     # more specific root: in a worker, main() runs the receive loop for the life of the process,
@@ -488,24 +422,9 @@ def detect(source: str | os.PathLike[str] = ".", *, include_scripts: bool = Fals
     return project
 
 
-def reachable(project: Project, start: list[str], depth: int = 3) -> list[str]:
-    """Project functions called (directly or a few levels down) from *start*, in call order."""
-    seen: list[str] = []
-    frontier = list(start)
-    for _ in range(depth):
-        nxt: list[str] = []
-        for name in frontier:
-            for callee in sorted(project.calls.get(name.split(".")[-1], set())):
-                if callee in project.functions and callee not in seen and callee not in start:
-                    seen.append(callee)
-                    nxt.append(callee)
-        frontier = nxt
-    return seen
-
-
 def slug(project: Project) -> str:
     """``lg_app`` — the folder name as an identifier, used for adapter agent ids."""
     return re.sub(r"[^a-z0-9]+", "_", project.root.name.lower()).strip("_") or "my_agent"
 
 
-__all__ = ["FRAMEWORK_LABELS", "Build", "Project", "Root", "detect", "python_files", "reachable", "slug"]
+__all__ = ["FRAMEWORK_LABELS", "Build", "Project", "Root", "detect", "python_files", "slug"]

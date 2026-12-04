@@ -321,12 +321,22 @@ def metrics_table() -> str:
 REGISTRY_KEY = {f["name"]: f["key"] for f in FIELDS.values()}
 
 
-def config_commands_table() -> str:
-    from gernas.cli import config as config_cli
+#: what each command does; the command list itself comes from gernas.cli.COMMANDS
+CLI_COMMANDS = {
+    "init": ("gernas init [dir] [--force]", "write a starter gernas.yaml with defaults. Refuses to overwrite unless --force; then the old file is kept as .bak-&lt;stamp&gt;."),
+    "check": ("gernas check [dir] [--config FILE] [--json]", "check the code and gernas.yaml together. Exit 1 on any error, so it can gate CI."),
+    "docs": ("gernas docs [name]", "print how to instrument one framework: langgraph, langchain, agent_framework, fastapi, servicebus or python."),
+}
 
-    parser = config_cli._parser()
-    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))  # noqa: SLF001
-    rows = [[c(f"gernas config {name}"), e(action.help or "")] for name, action in ((n, h) for n, h in zip(sub.choices, sub._choices_actions))]  # noqa: SLF001
+
+def config_commands_table() -> str:
+    from gernas.cli import COMMANDS
+
+    missing = set(COMMANDS) ^ set(CLI_COMMANDS)
+    if missing:
+        raise SystemExit(f"build_docs: CLI_COMMANDS does not match gernas.cli.COMMANDS: {sorted(missing)}")
+    rows = [[c("gernas"), "open the menu: 1. Initialise, 2. Check my setup, 3. Documentation, 0. Quit."]]
+    rows += [[c(CLI_COMMANDS[name][0]), CLI_COMMANDS[name][1]] for name in COMMANDS]
     return table(["Command", "What it does"], rows)
 
 
@@ -565,11 +575,10 @@ def s_cheat() -> str:
             ),
             "<h4>5. Commands</h4>"
             + code(
-                "gernas init . --template        # copy the commented template\n"
-                "gernas init .                   # or: guess a file from your code\n"
-                "gernas config check .           # code + file together (CI)\n"
-                "gernas config explain <name>    # what one function records\n"
-                "gernas doctor                   # can I reach the Collector?",
+                "gernas                          # the menu: Initialise, Check my setup, Documentation\n"
+                "gernas init                     # write a starter gernas.yaml with defaults\n"
+                "gernas check .                  # code + file together (CI)\n"
+                "gernas docs langgraph           # what to add for one framework, and where",
                 "shell",
             ),
             "<h4>6. Where the data goes</h4>"
@@ -686,18 +695,28 @@ def s_quick() -> str:
         + "<h3>Step 1 &mdash; install the SDK</h3>"
         + code("pip install gernas-telemetry          # or, in this repo: pip install -e ..\\gernas-sdk", "shell")
         + "<p>Also add <code>gernas-telemetry</code> to <code>requirements.txt</code>.</p>"
-        + see("$ gernas --help\nusage: gernas {init,config,doctor,conformance} ...", "You should see")
-        + "<h3>Step 2 &mdash; copy the template into your project</h3>"
-        + code("cd lc-workability\ngernas init . --template", "shell")
         + see(
-            "created .\\gernas.yaml from the commented template\n"
-            "next: fill in application:, keep only the sections you use, rename entries to your function names,\n"
-            "      then run `gernas config check .`",
+            "$ gernas --help\nusage: gernas [command]\n\n"
+            "  gernas                 open the menu\n"
+            "  gernas init [dir]      write gernas.yaml with defaults (--force overwrites, keeping a backup)\n"
+            "  gernas check [dir]     check the code and gernas.yaml together; exit 1 on errors (CI gate)\n"
+            "  gernas docs [name]     how to instrument one framework:\n"
+            "                         langgraph | langchain | agent_framework | fastapi | servicebus | python",
             "You should see",
         )
-        + "<p>The template has every section and every key, each with a comment; uncomment only what you need. "
-        "The menu writes just the subset you answered for. Put the file in the folder your app runs from "
-        "(the <code>WORKDIR</code> in the Dockerfile).</p>"
+        + "<h3>Step 2 &mdash; write a starter gernas.yaml</h3>"
+        + code("cd lc-workability\ngernas init", "shell")
+        + see(
+            "  created .\\gernas.yaml\n"
+            "  next: fill in application: (ask the platform team for the registered ids),\n"
+            "        rename or delete the EXAMPLE entries, then run Check my setup (gernas check .)",
+            "You should see",
+        )
+        + "<p><code>gernas init</code> asks no questions. It writes the identity block, the laptop exporter, the model SDKs it finds "
+        "in your code, and one entry per <code>@gernas.trace</code> function it finds. A section with no function gets one "
+        "<code># EXAMPLE</code> entry: rename it to your function or delete it. To see every key, open "
+        "<code>gernas.template.yaml</code>, which ships inside the package (<a href=\"#yaml-template\">appendix A6</a>). "
+        "Put the file in the folder your app runs from (the <code>WORKDIR</code> in the Dockerfile).</p>"
         + "<h3>Step 3 &mdash; fill in who you are</h3>"
         + "<p>These five values are stamped on every span. Ask the platform team for the registered ids.</p>"
         + code(
@@ -715,13 +734,17 @@ def s_quick() -> str:
         + "<p>One entry per decorated name, in the section that says what it is. This is a shortened lc-workability file:</p>"
         + code(LC_YAML, "yaml", validate=True)
         + "<h3>Step 6 &mdash; check</h3>"
-        + code("gernas config check .\ngernas config explain lc_compliance", "shell")
+        + code("gernas check .", "shell")
         + see(
-            "RESULT: PASS (25 decorated function(s), 0 error(s), 0 warning(s); .\\gernas.yaml)\n\n"
-            "lc_compliance -> agent.run  [agent]  (gernas.yaml)\n"
-            "  values:\n    agent_type: 'worker'   <- agents.lc_compliance\n"
-            "  rules:\n    failed_when: {'field': 'agent_run_status', 'equals': False}   <- agents.lc_compliance",
+            "RESULT: PASS (25 decorated function(s), 0 error(s), 0 warning(s); .\\gernas.yaml)",
             "You should see",
+        )
+        + "<p>If a name is wrong, the check says so and fails:</p>"
+        + see(
+            "  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced; "
+            "add it under its section (use_cases:, agents:, tools: …)\n"
+            "  WARNING gernas.yaml: 'lc_compliance' is declared but no @gernas.trace uses it\n"
+            "RESULT: FAIL (25 decorated function(s), 1 error(s), 1 warning(s); .\\gernas.yaml)"
         )
         + "<h3>Step 7 &mdash; run and look</h3>"
         + "<p>Run the app as usual (<code>python bus.py</code>). With <code>exporter: jsonl</code> every span is one line in <code>logs/telemetry.jsonl</code>:</p>"
@@ -812,18 +835,15 @@ def handle_message(message, tokenizer, application_properties=None):
         )
         + "<h3>3. Describe them</h3>"
         "<p>Add one entry per name. Write fixed facts as plain values. Read values that change per call from the arguments or the result "
-        "(<a href=\"#yaml\">section 7</a>). Look up each section's keys in <a href=\"#cards\">section 8</a>. Then ask the SDK what it will record:</p>"
-        + code("gernas config explain handle_message", "shell")
-        + see(
-            "handle_message -> use_case.request  [use_case]  (gernas.yaml)\n"
-            "  values:\n    request_type: from arg 'message.request_data.requested_process'   <- use_cases.handle_message\n"
-            "  request context:\n    transaction_id: from arg 'message.transactionId'   <- use_cases.handle_message\n"
-            "    context_from: from arg 'application_properties'   <- use_cases.handle_message\n"
-            "  required attributes:\n    gernas.use_case_id: worked out by the SDK\n    gernas.application_id: worked out by the SDK\n"
-            "    gernas.business_domain: worked out by the SDK"
+        "(<a href=\"#yaml\">section 7</a>). Look up each section's keys in <a href=\"#cards\">section 8</a>. "
+        "Not sure what to add for your framework? <code>gernas docs &lt;framework&gt;</code> shows what to add and where. The entry for the Service Bus handler:</p>"
+        + code(
+            "use_cases:\n  handle_message:\n    request_type: {from_arg: message.request_data.requested_process}\n"
+            "    transaction_id: {from_arg: message.transactionId}\n    context_from: {from_arg: application_properties}",
+            "yaml",
         )
         + "<h3>4. Check and run</h3>"
-        + code("gernas config check .     # every decorated name is in the file, every entry is used\npython bus.py              # spans go to logs/telemetry.jsonl", "shell")
+        + code("gernas check .            # every decorated name is in the file, every entry is used\npython bus.py              # spans go to logs/telemetry.jsonl", "shell")
         + "<h3>lc-workability: before and after</h3>"
         "<p>lc-workability (a Service Bus consumer with 9 agents, Azure OpenAI, Azure AI Search, Cosmos and Appian) was first instrumented "
         "with telemetry code. This is what changed:</p>"
@@ -1202,7 +1222,7 @@ def s_top() -> str:
          "defaults:\n  tool: {authorization_decision: not_evaluated}"),
         ("evaluation", "the default evaluator name for <code>gernas.record_evaluation()</code>.", "only needed if you record quality scores.",
          "evaluation:\n  evaluator: lc-groundedness-judge"),
-        ("names", "a file of approved names (optional).", "<code>gernas config check</code> then fails on any agent / tool name that is not approved, so names stay the same across teams.",
+        ("names", "a file of approved names (optional).", "<code>gernas check</code> then fails on any agent / tool name that is not approved, so names stay the same across teams.",
          "names:\n  registry: ${GERNAS_NAMES_REGISTRY:-}"),
     ]
     out = [
@@ -1359,7 +1379,7 @@ def s_recipes() -> str:
     out = [
         glance(
             "Ready-made answers for the common situations in lc-workability.",
-            "Each recipe: the code, the YAML, what you see. Check any of them with <code>gernas config explain &lt;name&gt;</code>.",
+            "Each recipe: the code, the YAML, what you see. Check any of them with <code>gernas check .</code>.",
         )
     ]
     group = None
@@ -1456,7 +1476,7 @@ def s_config() -> str:
             "send to the Collector agent running on your node.",
             "this is the normal production path.",
             "GERNAS_ENVIRONMENT=prod\nGERNAS_EXPORTER=otlp\nGERNAS_OTLP_TRANSPORT=http\nGERNAS_OTLP_ENDPOINT=http://gernas-otel-agent.<agent-namespace>.svc.cluster.local:4318",
-            "$ gernas doctor\n[PASS] collector      gernas-otel-agent:4318 reachable\n[PASS] export         test span accepted",
+            "spans arrive in the Collector. To test the same file on a laptop first,\nrun with GERNAS_EXPORTER=jsonl and look in logs/telemetry.jsonl",
         ),
         (
             "Directly through the APIM edge",
@@ -1509,101 +1529,61 @@ def s_cli() -> str:
     cmds = [
         (
             "gernas",
-            "open the guided menu. This is the entry point for someone who installed the package and has no "
-            "README: it shows whether <code>gernas.yaml</code> exists and is valid, and offers the next "
-            "action. Option 1 asks four questions — framework, destination, identity, model SDKs — and writes "
-            "a file that only contains what applies; an adapter profile writes no component sections "
-            "unless you decorated a function yourself.",
-            "  gernas 0.6.0 · C:\\work\\lc-workability\n"
-            "  gernas.yaml: found (.\\gernas.yaml) · valid · exporter otlp · telemetry ON\n\n"
-            "  What do you want to do?\n\n"
-            "   1  Set up telemetry for this project      a few questions, then gernas.yaml\n"
-            "   2  Check my setup                         code + gernas.yaml together\n"
-            "   …\n"
-            "   0  Quit",
+            "open the menu. This is the entry point for someone who installed the package and has no "
+            "README. Each choice runs the same code as the command with the same name. A <code>[x]</code> "
+            "marks what is done: Initialise once <code>gernas.yaml</code> exists, Check my setup after a check passes.",
+            "========== GERNAS CLI ==========\n\n"
+            "1. [x] Initialise\n"
+            "2. [ ] Check my setup\n"
+            "3. [ ] Documentation\n"
+            "0.     Quit\n\n"
+            "Select an option:",
         ),
         (
-            "gernas init . --template",
-            "start a new <code>gernas.yaml</code> from the commented template.",
-            "created .\\gernas.yaml from the commented template\nnext: fill in application:, keep only the sections you use, rename entries to your function names,\n      then run `gernas config check .`",
+            "gernas init",
+            "write a starter <code>gernas.yaml</code> with defaults. It asks no questions. Each "
+            "<code>@gernas.trace</code> function it finds gets an entry; a section with none gets one "
+            "<code># EXAMPLE</code> entry to rename or delete. It never overwrites a file unless you add "
+            "<code>--force</code>, and then it keeps the old file as <code>.bak-&lt;stamp&gt;</code>. "
+            "To see every key, open <code>gernas.template.yaml</code> in the package (<a href=\"#yaml-template\">appendix A6</a>).",
+            "  created .\\gernas.yaml\n"
+            "  next: fill in application: (ask the platform team for the registered ids),\n"
+            "        rename or delete the EXAMPLE entries, then run Check my setup (gernas check .)",
         ),
         (
-            "gernas init .",
-            "start a new <code>gernas.yaml</code> by scanning your <code>@gernas.trace</code> functions. Every guess is marked <code># TODO: check</code>.",
-            "created .\\gernas.yaml (2 use_cases, 1 embeddings, 3 retrievers, 5 steps, 10 documents, 2 tools, 1 agents)\n"
-            "next: review every 'TODO: check', then run `gernas config check .`\n\n"
-            "(real output for lc-workability: names like lc_document_extraction are guessed as documents,\n"
-            " but they are agents - this is why every guess says TODO: check. The template is often faster.)",
+            "gernas check .",
+            "check the code <b>and</b> the file together. It reports every problem in the file at once, any file that "
+            "would fail to import, every decorated name with no entry, every entry no function uses, removed "
+            "<code>@gernas.trace_*</code> decorators, names not in <code>names.registry</code>, and missing framework adapters. "
+            "Put it in CI. <code>--json</code> prints the same report as JSON.",
+            "  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced; "
+            "add it under its section (use_cases:, agents:, tools: …)\n"
+            "  WARNING gernas.yaml: 'lc_compliance' is declared but no @gernas.trace uses it\n"
+            "RESULT: FAIL (25 decorated function(s), 1 error(s), 1 warning(s); .\\gernas.yaml)",
         ),
         (
-            "gernas config validate gernas.yaml",
-            "check the file on its own.",
-            "  tools.lc_dense_retrieval.top_k: unknown attribute for a tool entry (it belongs under retrievers)\nRESULT: FAIL (1 problem(s))",
+            "gernas check .",
+            "a key in the wrong section is an error too.",
+            "  ERROR   .\\gernas.yaml: tools.lc_dense_retrieval.top_k: unknown attribute for a tool entry (it belongs under retrievers)\n"
+            "RESULT: FAIL (0 decorated function(s), 1 error(s), 0 warning(s); .\\gernas.yaml)",
         ),
         (
-            "gernas config check .",
-            "check the code <b>and</b> the file together. Put it in CI.",
-            "  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) - it would run untraced\n"
-            "  WARNING gernas.yaml: 'old_tool' is declared but no @gernas.trace uses it\n"
-            "RESULT: FAIL (25 decorated function(s), 1 error(s), 1 warning(s); ./gernas.yaml)",
-        ),
-        (
-            "gernas config coverage",
-            "see which dashboard panels your configuration fills, and what to add for the rest. "
-            "Writes <code>coverage-report.md</code> next to the config.",
-            "dashboard coverage  ./gernas.yaml\n"
-            "  [OK     ] Identity                    all five values set\n"
-            "  [PARTIAL] Cost                        model calls are traced but cost is null\n"
-            "  [MISSING] Retrieval quality           no retrievers: entry\n"
-            "  …\n"
-            "  9 of 11 areas covered — 1 missing, 1 partial\n\n"
-            "  wrote ./coverage-report.md",
-        ),
-        (
-            "gernas config schema",
-            "write <code>gernas.schema.json</code> and point <code>gernas.yaml</code> at it, so the editor "
-            "autocompletes every key and flags a typo before the SDK sees it.",
-            "  wrote ./gernas.schema.json\n  added the $schema line to ./gernas.yaml",
-        ),
-        (
-            "gernas instrument .",
-            "propose <code>@gernas.trace</code> for the entry points, show the diff, and write only after you "
-            "say yes. The decorator goes below an existing route decorator, which is what FastAPI needs.",
-            "--- app.py\n+++ app.py\n@@ -1,3 +1,6 @@\n+import gernas\n+\n+@gernas.trace\n"
-            " def handle_message(message):\n     return {}\n\n"
-            "  apply to app.py (handle_message)? [y/N]:",
-        ),
-        (
-            "gernas config explain appian_callback_post",
-            "see what one function will record and where each value comes from.",
-            "appian_callback_post -> tool.call  [tool]  (gernas.yaml)\n  values:\n    tool_type: 'api'   <- tools.appian_callback_post\n"
-            "    authorization_decision: 'not_evaluated'   <- tools.appian_callback_post\n  rules:\n"
-            "    failed_when: {'field': 'status_code', 'gte': 500}   <- tools.appian_callback_post\n  required attributes:\n"
-            "    gernas.tool_id: worked out by the SDK\n    gernas.tool_type: from the file\n    gernas.authorization_decision: from the file",
-        ),
-        (
-            "gernas config show gernas.yaml",
-            "print the values the SDK will use, after environment variables, and the kind of every entry.",
-            "source: gernas.yaml\napplication:\n  service_name: lc-workability-sname\n  service_version: 0.0.0\n  application_id: trade-document-processing\n  …\ncomponents:\n"
-            "  appian_callback_post [tool] tool_type=api, authorization_decision=not_evaluated, failed_when={'field': 'status_code', 'gte': 500}\n  …",
-        ),
-        (
-            "gernas doctor",
-            "check the set-up end to end: file, Collector, a test span.",
-            "[PASS] configuration  valid from ./gernas.yaml (service 'lc-workability-sname', exporter otlp)\n[PASS] collector      otel-agent:4318 reachable in 2.1 ms\n"
-            "[PASS] export         test span accepted\n[PASS] context        12/12 context fields present\nRESULT: PASS",
-        ),
-        (
-            "gernas conformance --file spans.json",
-            "check exported spans against the naming rules (CI on Collector output).",
-            "spans checked: 40  gernas spans: 40\noperations: agent.run=10, llm.call=14, retrieval.search=2, tool.call=8, use_case.request=1, …\nRESULT: PASS",
+            "gernas docs python",
+            "print how to instrument one framework: the import, what to use, where it goes, a small working example "
+            "and the <code>gernas.yaml</code> it needs. Names: <code>langgraph</code>, <code>langchain</code>, "
+            "<code>agent_framework</code>, <code>fastapi</code>, <code>servicebus</code>, <code>python</code>.",
+            "== Plain Python / custom agent ==\n\n"
+            "1. Import\n    import gernas\n\n"
+            "2. What to use\n    @gernas.trace on each function that matters; gernas.yaml decides what it records\n\n"
+            "3. Where it goes\n    Decorate the entry point, your agents and the external calls — not small helpers.\n"
+            "    …",
         ),
     ]
-    out = [glance("One command to remember: <code>gernas</code> opens the menu and shows the next step. The others are for scripts and CI — <code>init</code> once, <code>check</code> and <code>explain</code> every day, <code>doctor</code> when data does not arrive.")]
+    out = [glance("One command to remember: <code>gernas</code> opens the menu. The others are for scripts and CI — <code>init</code> once, <code>check</code> every day and in CI, <code>docs</code> when you add a framework.")]
     for cmd, when, output in cmds:
         out.append(f'<div class="idea"><h4>{c(cmd)}</h4><p><span class="tag one">Use it to</span> {when}</p>{code(cmd, "shell")}{see(output)}</div>')
-    out.append("<p>All <code>gernas config</code> sub-commands (generated from the code):</p>" + config_commands_table())
-    out.append(note("Every command exits with code 1 when something is wrong, so it can fail a pipeline.", "info"))
+    out.append("<p>All <code>gernas</code> commands (the list comes from the code):</p>" + config_commands_table())
+    out.append(note("<code>gernas check</code> exits with code 1 when something is wrong, so it can fail a pipeline.", "info"))
     return "".join(out)
 
 
@@ -1633,7 +1613,7 @@ def test_one_message_is_one_trace():
         glance(
             "Look at spans locally with the jsonl file.",
             "Assert spans in unit tests with an in-memory exporter.",
-            "Fail CI on configuration mistakes with <code>gernas config check .</code> and <code>GERNAS_STRICT=true</code>.",
+            "Fail CI on configuration mistakes with <code>gernas check .</code> and <code>GERNAS_STRICT=true</code>.",
         )
         + "<h3>Look at spans on your laptop</h3>"
         + code("python bus.py\nGet-Content logs\\telemetry.jsonl -Tail 3", "shell")
@@ -1649,7 +1629,7 @@ def test_one_message_is_one_trace():
         "<li>All spans belong to one trace.</li></ol>"
         + see("$ pytest tests/test_telemetry.py -q\n1 passed", "You should see")
         + "<h3>In CI</h3>"
-        + code("gernas config check .          # fails on unknown names, unused entries, bad keys\n$env:GERNAS_STRICT=\"true\"      # runtime warnings become errors in the test job\npytest", "shell")
+        + code("gernas check .                 # fails on unknown names, unused entries, bad keys\n$env:GERNAS_STRICT=\"true\"      # runtime warnings become errors in the test job\npytest", "shell")
     )
 
 
@@ -1864,7 +1844,7 @@ def s_trouble() -> str:
         (
             "gernas: lc_complaince — not in the config file and no kind= was given — the function runs untraced",
             "the name is not in <code>gernas.yaml</code> &mdash; usually a typo.",
-            "gernas config check .     # lists every missing name with 'did you mean'",
+            "gernas check .     # lists every missing name with 'did you mean'",
         ),
         (
             "every function warns \"not in the config file\"",
@@ -1874,7 +1854,7 @@ def s_trouble() -> str:
         (
             "gernas: telemetry is off — Invalid Gernas config …",
             "the file has a mistake. Your app still runs, but untraced.",
-            "gernas config validate gernas.yaml",
+            "gernas check .     # reports every problem in the file at once",
         ),
         (
             "tools.lc_dense_retrieval.top_k: unknown attribute for a tool entry (it belongs under retrievers)",
@@ -1894,7 +1874,7 @@ def s_trouble() -> str:
         (
             "a value is missing on the span",
             "the <code>from_arg</code> path does not match the argument.",
-            "gernas config explain handle_message     # shows the path it reads",
+            "compare the from_arg path in gernas.yaml with the real argument\n(e.g. message.transactionId), then run: gernas check .",
         ),
         (
             "no tokenized_user_id on any span",
@@ -1914,7 +1894,7 @@ def s_trouble() -> str:
         (
             "gernas.sdk.dropped_spans keeps growing",
             "the Collector cannot be reached or its queue is full.",
-            "gernas doctor     # then check the endpoint and the agent pods",
+            "check GERNAS_OTLP_ENDPOINT and the agent pods; to test the file locally,\nrun with GERNAS_EXPORTER=jsonl and look in logs/telemetry.jsonl",
         ),
     ]
     out = [glance("Find the message you see. Each one has the reason and the exact fix.")]
@@ -1957,7 +1937,7 @@ def s_older() -> str:
         glance(
             "<code>@gernas.trace</code> is the only decorator. The 15 per-kind decorators (<code>@gernas.trace_agent</code>, "
             "<code>@gernas.trace_tool</code>, …) were <b>removed</b> in 0.6.0: code that still uses one fails at import.",
-            "<code>gernas config check .</code> finds every removed form and names its replacement. Put it in CI before upgrading.",
+            "<code>gernas check .</code> finds every removed form and names its replacement. Put it in CI before upgrading.",
         )
         + "<h3>Example: the Appian callback, before and after</h3>"
         + code('@gernas.trace_tool("appian_callback_post", tool_type="api", failure_from=gernas.failed_on_http_status())   # removed\ndef post_appian_callback(client, url, payload, headers): ...')
@@ -1965,9 +1945,10 @@ def s_older() -> str:
         + code("tools:\n  appian_callback_post:\n    tool_type: api\n    failed_when: {field: status_code, gte: 500}", "yaml", validate=True)
         + see("the same span as before:  tool.call  tool_id=appian_callback_post  tool_type=api  (5xx -> error)")
         + see(
-            "ERROR   app/callbacks.py:41: @gernas.trace_tool was removed — use @gernas.trace and put "
-            "'appian_callback_post' under `tools:` in gernas.yaml",
-            "gernas config check, on code that was not moved",
+            "  ERROR   app/callbacks.py:41: @gernas.trace_tool was removed — use @gernas.trace and put "
+            "'appian_callback_post' under `tools:` in gernas.yaml (or @gernas.trace(kind=\"tool\", ...) in code); "
+            "the function cannot be imported until it is changed",
+            "gernas check ., on code that was not moved",
         )
         + "<h3>Every removed decorator and its replacement</h3>"
         + "<p>Prefer the <code>gernas.yaml</code> entry. The <code>kind=</code> form in code is for a function that "
@@ -1989,11 +1970,11 @@ def s_faq() -> str:
          "@gernas.trace(\"lc_compliance\")     # the only line added to ComplianceAgent\ndef run(self, conversation_id, event, res_trade_rule, key, field_id): ..."),
         ("Does telemetry slow my app?", "Very little: under 0.5 ms per span at p95 (95% of spans). Sending runs in the background.", "a transaction with 40 spans: about 20 ms in total, out of several seconds of LLM time"),
         ("What if the Collector is down?", "Your app keeps working. Batches that cannot be sent are dropped and counted.", "gernas.sdk.dropped_spans = 512   (and the LC check still completes)"),
-        ("What if gernas.yaml is wrong?", "At start-up the problems are logged and the app runs untraced. Catch it earlier with <code>gernas config check .</code> in CI.", "gernas: telemetry is off — Invalid Gernas config …"),
+        ("What if gernas.yaml is wrong?", "At start-up the problems are logged and the app runs untraced. Catch it earlier with <code>gernas check .</code> in CI.", "gernas: telemetry is off — Invalid Gernas config …"),
         ("Can the tokenized user id be reversed?", "No. See <a href=\"#privacy\">Privacy</a>.", "93bc243a… -> ?   (no way back)"),
         ("Are prompts or answers ever stored?", "No. Not by the SDK, and the Collector deletes those keys again if any other library sends them.", "llm.call  token_input=1830  token_output=212   (counts only)"),
         ("Do async functions, generators and streaming work?", "Yes &mdash; sync, async, generators, async generators and streaming LLM responses.", "@gernas.trace\nasync def submit_lc_check(request): ..."),
-        ("Can I still use the older decorators?", "No. <code>@gernas.trace</code> is the only decorator; the per-kind ones were removed in 0.6.0. See <a href=\"#older\">Removed decorators</a>.", "gernas config check .   # names every removed form and its replacement"),
+        ("Can I still use the older decorators?", "No. <code>@gernas.trace</code> is the only decorator; the per-kind ones were removed in 0.6.0. See <a href=\"#older\">Removed decorators</a>.", "gernas check .   # names every removed form and its replacement"),
         ("How do I switch telemetry off?", "Set one environment variable.", "GERNAS_ENABLED=false"),
         ("Where do the attribute names come from?", "From <code>registry/</code>. Regenerate with <code>python registry/generate.py</code>.", "registry/domains/*.yaml  ->  gernas.Ctx.SESSION_ID == \"gernas.session_id\""),
     ]
@@ -2029,7 +2010,7 @@ def s_decisions() -> str:
             [c("redaction.py, utils/sanitizer.py"), "Denylist, PII and secret scrubbing on every value written."],
             [c("tracer.py, exporters.py, logs.py"), "OpenTelemetry set-up, OTLP / JSONL / console / Opik exporters, Python logging bridge, SDK health metrics."],
             [c("attributes.py"), "Generated from <code>registry/</code>: every attribute, span and metric name (<code>gernas.Ctx</code>, <code>SpanName</code>, <code>Metric</code>)."],
-            [c("cli/"), "<code>gernas init | config | doctor | conformance</code>."],
+            [c("cli/"), "<code>gernas</code> (the menu), <code>gernas init | check | docs</code>."],
         ],
     )
     return (
@@ -2074,8 +2055,8 @@ def a_attributes() -> str:
 def a_template() -> str:
     return (
         "<p>This is <code>src/gernas/gernas.template.yaml</code>, the complete template shipped inside the package. "
-        "<code>gernas init . --template</code> copies it whole; <code>gernas</code> and <code>gernas init --preset</code> "
-        "write the subset you need from it. Every section, every key and every adapter is here: what it is, whether it "
+        "<code>gernas init</code> (and menu option 1, Initialise) writes a starter file from it: the "
+        "identity block, the exporter and the sections you need. Every section, every key and every adapter is here: what it is, whether it "
         "is required, its default and why it matters, plus the table that maps each dashboard panel to the key that "
         "fills it. Commented lines (<code># key: …</code>) are alternatives. A test checks that it mentions every key "
         "the validator accepts.</p>"

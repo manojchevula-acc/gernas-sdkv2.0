@@ -24,7 +24,7 @@ call starts the SDK from ``GERNAS_CONFIG_PATH`` or ``./gernas.yaml``
 
 A name that resolves to no kind — not in the file and no ``kind=`` — produces **no
 span** and one warning (``GERNAS_STRICT=true`` raises instead, for CI); a fallback span
-would have to invent required attributes. ``gernas config check`` reports the same
+would have to invent required attributes. ``gernas check`` reports the same
 mistake before deployment.
 """
 

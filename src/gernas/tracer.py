@@ -308,7 +308,7 @@ def init_gernas(
     """Initialise the SDK from ``GERNAS_*`` environment variables. Idempotent.
 
     ``span_exporter`` / ``metric_reader`` replace the configured exporters (used by
-    tests and ``gernas doctor``). Raises :class:`gernas.GernasConfigError` on missing
+    tests). Raises :class:`gernas.GernasConfigError` on missing
     mandatory configuration.
     """
     global _handle

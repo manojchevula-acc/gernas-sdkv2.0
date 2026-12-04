@@ -813,7 +813,7 @@ def _start_from_file() -> None:
 
 
 def describe(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Effective values and their source, for ``gernas config show``. Secrets never appear."""
+    """Effective values and their source. Secrets never appear."""
     catalogue = load(path)
     effective = environment(catalogue)
     return {

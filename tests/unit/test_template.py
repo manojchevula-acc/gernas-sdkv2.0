@@ -78,30 +78,10 @@ def test_the_template_maps_every_dashboard_panel_to_a_key():
         assert panel in TEXT
 
 
-def test_init_template_writes_the_template(tmp_path):
-    assert init.main([str(tmp_path), "--template"]) == 0
-    assert (tmp_path / settings.DEFAULT_CONFIG_FILE).read_text(encoding="utf-8") == TEXT
-    assert init.main([str(tmp_path), "--template"]) == 1  # refuses to overwrite without --force
 
 
-def _render(**overrides):
-    answers = {
-        "project": "demo",
-        "profile": "7",
-        "export": "1",
-        "endpoint": None,
-        "identity": {
-            "service_name": "demo",
-            "application_id": "demo",
-            "use_case_id": "UC-DEMO",
-            "business_domain": "trade_finance",
-            "environment": "dev",
-        },
-        "llm_clients": ["azure_openai"],
-        "names": ["handle_message"],
-    }
-    answers.update(overrides)
-    return init.render_profile(**answers)
+def _render(names: list[str] | None = None, functions: set[str] = frozenset()) -> str:
+    return init.render(["handle_message"] if names is None else names, "demo", ["azure_openai"], functions)
 
 
 def test_the_generated_file_reuses_the_template_banners():
@@ -115,17 +95,10 @@ def test_the_generated_file_reuses_the_template_banners():
 def test_the_generated_file_carries_the_answers():
     text = _render()
     assert "${GERNAS_SERVICE_NAME:-demo}" in text
-    assert "${GERNAS_USE_CASE_ID:-UC-DEMO}" in text
+    assert "${GERNAS_USE_CASE_ID:-demo}" in text
     assert "  handle_message:" in text
 
 
-def test_every_preset_generates_a_valid_file(tmp_path, monkeypatch):
-    monkeypatch.setattr("builtins.input", lambda *_: (_ for _ in ()).throw(AssertionError("prompted")))
-    for preset in sorted(init._PRESETS):
-        target = tmp_path / preset
-        target.mkdir()
-        assert init.main([str(target), "--preset", preset, "--yes"]) == 0
-        assert settings.validate(target / "gernas.yaml") == [], preset
 
 
 def test_the_generated_file_omits_the_keys_the_sdk_works_out():
