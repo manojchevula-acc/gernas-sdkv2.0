@@ -48,15 +48,18 @@ class DocumentSpec(Spec):
         safe_set(span, Ctx.DOCUMENT_TYPE, call.state["type"])
 
     def success(self, span: Any, call: Call, result: Any) -> None:
-        status = resolve(self.outcome_from, call, result) if self.outcome_from else "parsed"
-        status = status if status in STATUSES else "parsed"
+        from gernas import outcome
+
+        inferred = outcome.document_status(result, bool(call.state.get("soft_failed")))
+        status = resolve(self.outcome_from, call, result) if self.outcome_from else inferred
+        status = status if status in STATUSES else inferred
         call.state["status"] = status
         safe_set(span, Ctx.DOCUMENT_STATUS, status)
-        chunks = resolve(self.chunks_from, call, result) if self.chunks_from else None
+        chunks = resolve(self.chunks_from, call, result) if self.chunks_from else outcome.chunk_count(result)
         if isinstance(chunks, int):
             call.state["chunks"] = chunks
             safe_set(span, Ctx.CHUNK_COUNT, chunks)
-        if status == "failed":  # caught inside the pipeline: still a parsing failure
+        if status == "failed" and not call.state.get("soft_failed"):  # caught inside the pipeline
             call.state["execution_status"] = "error"
             safe_set(span, Ctx.EXECUTION_STATUS, "error")
             safe_set(span, Ctx.ERROR_CATEGORY, "internal")

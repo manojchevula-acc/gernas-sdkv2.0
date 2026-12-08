@@ -590,6 +590,7 @@
   "cli_commands": [
     "init",
     "check",
-    "docs"
+    "docs",
+    "schema"
   ]
 }

@@ -38,7 +38,7 @@ from agent_framework import (
 )
 
 from gernas.attributes import Ctx
-from gernas.decorators._core import Call, Spec, _begin, _end, _guard, apply_failure, wrap
+from gernas.decorators._core import Call, Spec, _begin, _end, _guard, settle, wrap
 from gernas.decorators.agent import AgentSpec
 from gernas.decorators.llm import LLMSpec
 from gernas.decorators.tool import ToolSpec
@@ -94,8 +94,7 @@ async def _process(spec: Spec, run_sync: Callable[..., Awaitable[Any]], context:
             return
         ended.append(True)
         if exc is None and final is not None:
-            _guard(spec.success, span, call, final)
-            _guard(apply_failure, spec, span, call, final)
+            settle(spec, span, call, final)
         _end(spec, span, call, exc, None)
 
     def first_update(update: Any) -> Any:

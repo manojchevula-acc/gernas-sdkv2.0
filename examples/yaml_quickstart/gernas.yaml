@@ -15,38 +15,37 @@ application:
 export:
   exporter: ${GERNAS_EXPORTER:-console}
 
-# One request = one use case. Values come from the function's arguments.
+# One request = one use case. Every key below is a span attribute: the SDK fills each one
+# by itself (session, channel, outcome, failures, decisions, scores), and a line here only
+# supplies what it cannot know or corrects what it would get wrong.
 use_cases:
   handle_request:
-    transaction_id: {from_arg: request.id}
-    channel: {from_arg: request.channel}
-    request_type: {from_arg: request.type}
-    outcome: {field: answered, equals: true}
+    session_id: $args.request.id                 # the SDK looks for session/transaction ids, not "id"
+    request_type: $args.request.type             # ... and for request_type / process, not "type"
+    business_outcome: {from: $result.answered, map: {true: success, false: failure}}
+    # channel is found by itself: request["channel"]
 
 agents:
   answer_question:
-    agent_type: worker
-    failed_when: {field: ok, equals: false}
+    agent_type: worker                           # REQUIRED — a returned ok: false is a failure by itself
 
 guardrails:
   pii_screen:
-    policy_id: PDPL-IN-001
-    deny_when: {field: has_pii, equals: true}
+    policy_id: PDPL-IN-001                       # REQUIRED
+    policy_decision: {from: $result.has_pii, map: {true: deny}, default: allow}
 
 retrievers:
   search_products:
-    index_id: products-v3
+    index_id: products-v3                        # RECOMMENDED — top hit score / doc_id are read by themselves
+    knowledge_domain: card-products              # RECOMMENDED
     retrieval_strategy: hybrid
-    score_field: relevance
-    id_field: doc_id
 
 tools:
   fetch_customer:
-    tool_type: api
-    dependency: core-banking
-    failed_when: {field: status_code, gte: 500}
+    tool_type: api                               # REQUIRED — a returned status_code >= 500 is a failure by itself
+    dependency: core-banking                     # RECOMMENDED
 
 llms:
   call_model:
-    provider: azure_openai
-    model_id: gpt-4o
+    provider: azure_openai                       # REQUIRED
+    model_id: gpt-4o                             # RECOMMENDED

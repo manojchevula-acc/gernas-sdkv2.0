@@ -162,16 +162,15 @@ def test_a_worker_main_loop_is_not_a_second_request_root(tmp_path):
 # ── Initialise ────────────────────────────────────────────────────────────────
 
 
-def test_init_writes_a_valid_file_with_every_section_as_live_examples(tmp_path):
+def test_init_writes_a_valid_file_with_no_example_entries(tmp_path):
     path = _init(_plain(tmp_path))
     text = open(path, encoding="utf-8").read()
-    body = [line for line in text.splitlines() if not line.startswith("#")]
-    for section in init._ENTRY_KEYS:
-        assert any(line.startswith(f"{section}:") for line in body), section
     assert settings.validate(path, environ={}) == []
-    assert settings.load(path, environ={}).kind_of("approve_payment") == "hitl"  # the example is live config
+    assert settings.load(path, environ={}).names() == ()  # nothing traced yet: nothing invented
+    assert "EXAMPLE" not in text
     assert "exporter: ${GERNAS_EXPORTER:-jsonl}" in text
     assert "llm_clients: [azure_openai]" in text  # read from the code
+    assert (tmp_path / "gernas.schema.json").is_file()
 
 
 def test_init_files_the_decorated_functions_it_finds(tmp_path):
@@ -197,14 +196,15 @@ def test_init_never_overwrites_without_force_and_keeps_a_backup(tmp_path):
     assert not open(path, encoding="utf-8").read().endswith("# mine\n")
 
 
-def test_renaming_an_example_gives_a_valid_entry(tmp_path):
-    path = _init(_plain(tmp_path))
+def test_uncommenting_a_hint_gives_a_valid_override(tmp_path):
+    (tmp_path / "app.py").write_text("import gernas\n\n@gernas.trace\ndef handle_message(m):\n    pass\n", "utf-8")
+    path = _init(tmp_path)
     text = open(path, encoding="utf-8").read()
-    # exactly what the comment says: rename it to your function and change its values
-    text = text.replace("  handle_message:", "  run_batch:", 1).replace("message.transactionId", "item.id", 1)
+    # exactly what the comment says: uncomment the key when the value in the span is wrong
+    text = text.replace("    # session_id: $args.message.sessionId", "    session_id: $args.m.id", 1)
     open(path, "w", encoding="utf-8").write(text)
     assert settings.validate(path, environ={}) == []
-    assert settings.load(path, environ={}).get("run_batch").values["transaction_id"] == {"from_arg": "item.id"}
+    assert settings.load(path, environ={}).get("handle_message").values["session_id"] == {"from_arg": "m.id"}
 
 
 # ── Check my setup ────────────────────────────────────────────────────────────
@@ -273,15 +273,35 @@ def test_an_adapter_alone_counts_as_traced(tmp_path):
     assert not any("wrap the compiled graph" in w for w in report["warnings"])
 
 
-def test_a_traced_project_passes_and_the_examples_are_one_warning(tmp_path):
+def test_a_traced_project_passes_and_recommended_keys_are_notes(tmp_path):
     (tmp_path / "app.py").write_text("import gernas\n\n@gernas.trace\ndef handle_message(m):\n    pass\n", "utf-8")
     path = _init(tmp_path)
     report = check.check(str(tmp_path), path)
     assert report["errors"] == []
-    (examples,) = (w for w in report["warnings"] if "EXAMPLE" in w)
-    assert "rename each to your function or delete it" in examples
-    assert not any("is declared but no @gernas.trace uses it" in w for w in report["warnings"])
+    # the registered ids Initialise could not know: advice on a laptop ...
+    assert all("is still 'TODO_" in w for w in report["warnings"]) and len(report["warnings"]) == 3
+    (note,) = report["notes"]
+    assert note.startswith("use_cases.handle_message: RECOMMENDED not set") and "session_id -> SDK:" in note
     assert check.main([str(tmp_path)]) == 0
+
+
+def test_a_todo_left_by_initialise_fails_the_check_outside_local(tmp_path, monkeypatch):
+    (tmp_path / "app.py").write_text("import gernas\n\n@gernas.trace\ndef handle_message(m):\n    pass\n", "utf-8")
+    path = _init(tmp_path)
+    monkeypatch.setenv("GERNAS_ENVIRONMENT", "uat")
+    errors = check.check(str(tmp_path), path)["errors"]
+    assert any("application.use_case_id is still 'TODO_use_case_id'" in e for e in errors)
+
+
+def test_check_warns_on_a_deprecated_key_and_strict_mode_fails_it(tmp_path, monkeypatch):
+    (tmp_path / "app.py").write_text("import gernas\n\n@gernas.trace\ndef handle_message(m):\n    pass\n", "utf-8")
+    text = "schema_version: 1\nuse_cases:\n  handle_message: {failed_when: {field: ok, equals: false}}\n"
+    (tmp_path / "gernas.yaml").write_text(text, encoding="utf-8")
+    report = check.check(str(tmp_path))
+    assert report["errors"] == []
+    assert any("failed_when: deprecated" in w and "execution_status" in w for w in report["warnings"])
+    monkeypatch.setenv("GERNAS_STRICT", "true")
+    assert any("failed_when: deprecated" in e for e in check.check(str(tmp_path))["errors"])
 
 
 def test_a_laptop_exporter_does_not_warn_about_the_bank_ca(monkeypatch):

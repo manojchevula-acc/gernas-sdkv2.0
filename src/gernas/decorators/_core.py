@@ -134,8 +134,17 @@ class Spec:
     kind: str = "INTERNAL"
     new_trace: bool = False  # start a fresh trace (never inherit a parent)
     failure_from: Any = None  # FailurePredicate applied to the returned result (soft failure)
-    #: extra attributes from the config file, set by ``@gernas.trace``: ``(static, from_args, from_result)``
+    #: with no ``failure_from``, read the result with the SDK conventions (gernas.outcome).
+    #: False for kinds where a negative result is normal behaviour (deny, block, miss, empty).
+    infer_failure: bool = True
+    #: a 401/403 response counts as a failure (tools record it as an authorization deny instead)
+    auth_is_failure: bool = True
+    #: attribute overrides from the config file, set by ``@gernas.trace``:
+    #: ``(static, from_args, from_result)`` — stamped at start and again last, so they always win
     extras: Any = None
+    #: ``execution_status`` / ``error_category`` overrides: ``callable(call, result) -> value``
+    status_override: Any = None
+    category_override: Any = None
 
     def span_name(self, call: Call) -> str:
         return self.op
@@ -190,13 +199,18 @@ def _begin(spec: Spec, call: Call) -> tuple[Any, Any]:
 
 def _stamp_start_extras(spec: Spec, span: Any, call: Call) -> None:
     static, from_args, _ = spec.extras
-    for key, value in static:
-        safe_set(span, key, value)
+    known: dict[str, Any] = dict(static)
     for key, resolver in from_args:
-        safe_set(span, key, resolve(resolver, call))
+        known[key] = resolve(resolver, call)
+    call.state["overrides"] = known
+    for key, value in known.items():
+        safe_set(span, key, value)
 
 
 def _stamp_result_extras(spec: Spec, span: Any, call: Call, result: Any) -> None:
+    """Config-file overrides, written last so they win over what the decorator inferred."""
+    for key, value in call.state.get("overrides", {}).items():
+        safe_set(span, key, value)
     for key, resolver in spec.extras[2]:
         safe_set(span, key, resolve(resolver, call, result))
 
@@ -283,19 +297,42 @@ def mark_status(span: Any, code: StatusCode, description: str | None = None) -> 
         pass
 
 
-def apply_failure(spec: Spec, span: Any, call: Call, result: Any) -> bool:
-    """Stamp a soft failure declared with ``failure_from=``; return True when it fired.
+def _default_failure(spec: Spec) -> Any:
+    if not spec.infer_failure:
+        return None
+    from gernas.outcome import DEFAULT_FAILURE, TOOL_FAILURE
 
-    Called by the engine on every return path — sync, coroutine, async and (via
-    ``on_stream_end``) generator — so a use case never inspects a result itself.
-    Result-derived extra attributes from the config file are stamped here too.
+    return DEFAULT_FAILURE if spec.auth_is_failure else TOOL_FAILURE
+
+
+def _override(resolver: Any, call: Call, result: Any) -> Any:
+    if resolver is None:
+        return None
+    try:
+        return resolver(call, result)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def apply_failure(spec: Spec, span: Any, call: Call, result: Any) -> bool:
+    """Decide whether a *returned* value is a failure; stamp it and return True when it is.
+
+    ``failure_from`` (code) wins, else the SDK conventions (:mod:`gernas.outcome`). An
+    ``execution_status`` / ``error_category`` override from the config file wins over both.
+    Called by the engine on every return path before the decorator's own ``success`` hook,
+    which reads ``call.state["soft_failed"]``.
     """
-    if spec.extras is not None:
-        _guard(_stamp_result_extras, spec, span, call, result)
-    predicate = getattr(spec, "failure_from", None)
-    if predicate is None:
-        return False
-    matched, category = predicate.evaluate(result)
+    predicate = spec.failure_from if spec.failure_from is not None else _default_failure(spec)
+    matched, category = predicate.evaluate(result) if predicate is not None else (False, None)
+    status = _override(spec.status_override, call, result)
+    if isinstance(status, str) and status.strip().lower() in ("ok", "error"):
+        matched = status.strip().lower() == "error"
+        if not matched:
+            category = None
+    own_category = _override(spec.category_override, call, result)
+    if matched and own_category:
+        category = str(own_category)
+    call.state["soft_failed"] = matched
     if not matched:
         return False
     call.state["execution_status"] = "error"
@@ -307,6 +344,14 @@ def apply_failure(spec: Spec, span: Any, call: Call, result: Any) -> bool:
         run.set_termination("error")
     mark_status(span, StatusCode.ERROR, category or "error")
     return True
+
+
+def settle(spec: Spec, span: Any, call: Call, result: Any) -> None:
+    """A normal return: failure first, then the decorator's inference, then the overrides."""
+    _guard(apply_failure, spec, span, call, result)
+    _guard(spec.success, span, call, result)
+    if spec.extras is not None:
+        _guard(_stamp_result_extras, spec, span, call, result)
 
 
 # ── wrappers ─────────────────────────────────────────────────────────────────
@@ -330,8 +375,7 @@ async def _await_in_span(spec: Spec, span: Any, call: Call, awaitable: Any) -> A
     exc: BaseException | None = None
     try:
         result = await awaitable
-        _guard(spec.success, span, call, result)
-        _guard(apply_failure, spec, span, call, result)
+        settle(spec, span, call, result)
         return result
     except BaseException as e:
         exc = e
@@ -358,8 +402,7 @@ def _wrap_sync(fn: Callable[..., Any], spec: Spec) -> Callable[..., Any]:
                 # the work runs when the caller awaits: keep the span open until then
                 deferred = True
                 return _await_in_span(spec, span, call, result)
-            _guard(spec.success, span, call, result)
-            _guard(apply_failure, spec, span, call, result)
+            settle(spec, span, call, result)
             return result
         except BaseException as e:
             exc = e
@@ -390,8 +433,7 @@ def _wrap_async(fn: Callable[..., Any], spec: Spec) -> Callable[..., Any]:
         exc: BaseException | None = None
         try:
             result = await fn(*args, **kwargs)
-            _guard(spec.success, span, call, result)
-            _guard(apply_failure, spec, span, call, result)
+            settle(spec, span, call, result)
             return result
         except BaseException as e:
             exc = e
@@ -478,9 +520,11 @@ def iterate_sync(spec: Spec, span: Any, call: Call, iterator: Any):
         close = getattr(it, "close", None)
         if close is not None:
             _guard(close)
-        _guard(spec.on_stream_end, span, call, outcome)
         if outcome == "completed":
             _guard(apply_failure, spec, span, call, call.state.get("last_item"))
+        _guard(spec.on_stream_end, span, call, outcome)
+        if outcome == "completed" and spec.extras is not None:
+            _guard(_stamp_result_extras, spec, span, call, call.state.get("last_item"))
         _end(spec, span, call, exc, None)
 
 
@@ -521,9 +565,11 @@ async def iterate_async(spec: Spec, span: Any, call: Call, iterator: Any):
                 await aclose()
             except BaseException:  # noqa: BLE001
                 pass
-        _guard(spec.on_stream_end, span, call, outcome)
         if outcome == "completed":
             _guard(apply_failure, spec, span, call, call.state.get("last_item"))
+        _guard(spec.on_stream_end, span, call, outcome)
+        if outcome == "completed" and spec.extras is not None:
+            _guard(_stamp_result_extras, spec, span, call, call.state.get("last_item"))
         _end(spec, span, call, exc, None)
 
 

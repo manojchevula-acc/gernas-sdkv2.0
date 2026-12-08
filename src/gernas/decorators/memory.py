@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from gernas.attributes import Ctx, SpanName
-from gernas.decorators._core import Call, Spec, resolve, wrap
+from gernas.decorators._core import Call, Spec, get_field, resolve, wrap
 from gernas.tracer import safe_set
 from gernas.utils.hashing import payload_size
 
@@ -18,6 +18,7 @@ _OPERATIONS = ("read", "write")
 
 class MemorySpec(Spec):
     op = SpanName.MEMORY
+    infer_failure = False  # a miss is a normal answer, not an error
 
     def __init__(
         self,
@@ -39,16 +40,19 @@ class MemorySpec(Spec):
     def success(self, span: Any, call: Call, result: Any) -> None:
         if self.operation != "read":
             return
+        from gernas import outcome
+
         if self.hit_from is not None:
             hit = resolve(self.hit_from, call, result)
         else:
-            hit = result is not None and not (hasattr(result, "__len__") and len(result) == 0)
+            hit = None if isinstance(result, (str, bytes, list, tuple, set)) else get_field(result, "found", "hit")
+            if not isinstance(hit, bool):
+                hit = result is not None and not (hasattr(result, "__len__") and len(result) == 0)
         safe_set(span, Ctx.MEMORY_HIT, bool(hit))
         safe_set(span, Ctx.MEMORY_SIZE_BYTES, payload_size(result))
-        if self.stale_from is not None:
-            stale = resolve(self.stale_from, call, result)
-            if stale is not None:
-                safe_set(span, Ctx.MEMORY_STALE, bool(stale))
+        stale = resolve(self.stale_from, call, result) if self.stale_from is not None else outcome.memory_stale(result)
+        if stale is not None:
+            safe_set(span, Ctx.MEMORY_STALE, bool(stale))
 
 
 def _trace_memory(

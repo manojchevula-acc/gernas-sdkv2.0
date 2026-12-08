@@ -7,7 +7,8 @@
 4. framework     — the LangGraph / LangChain / Agent Framework adapter is in place and
    every request root (route, queue handler, ``__main__`` call) is traced.
 
-Errors fail the check (exit 1, the CI gate); warnings are advice.
+Errors fail the check (exit 1, the CI gate); warnings are advice; notes list the
+RECOMMENDED keys (gernas.keys) an entry leaves to the SDK's weaker fallback.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import re
 import sys
 from typing import Any
 
+from gernas import keys
 from gernas.cli.init import EXAMPLE_MARK
 from gernas.cli.project import Project, detect, slug
 from gernas.cli.scan import broken, scan
@@ -123,6 +125,39 @@ def framework_todo(project: Project) -> list[str]:
     return todo
 
 
+_PLACEHOLDER = re.compile(r"(?i)(?<![a-z0-9])(todo|tbd|changeme)(?![a-z])")
+
+
+def placeholder_errors(catalogue: Any, file: str) -> list[str]:
+    """Values `gernas init` left as TODO_… — recorded as written, they would mislabel every span."""
+    found: list[str] = []
+    for key, value in catalogue.application.items():
+        if isinstance(value, str) and _PLACEHOLDER.search(value):
+            found.append(f"{file}: application.{key} is still {value!r} — set the registered value")
+    for name in catalogue.names():
+        component = catalogue.get(name)
+        section = _SECTION_OF.get(component.kind, component.kind)
+        for key, value in component.values.items():
+            if isinstance(value, str) and _PLACEHOLDER.search(value):
+                found.append(f"{file}: {section}.{name}.{key} is still {value!r} — replace the TODO")
+    return found
+
+
+def recommended_notes(catalogue: Any) -> list[str]:
+    """One note per entry that leaves RECOMMENDED keys to the SDK fallback (never an error)."""
+    notes: list[str] = []
+    for name in catalogue.names():
+        component = catalogue.get(name)
+        values = catalogue.merged(name)
+        missing = [k for k in keys.keys_of(component.kind, keys.RECOMMENDED) if k not in values]
+        if not missing:
+            continue
+        section = _SECTION_OF.get(component.kind, component.kind)
+        fallbacks = "; ".join(f"{k} -> SDK: {keys.KEYS[component.kind][k][2]}" for k in missing)
+        notes.append(f"{section}.{name}: RECOMMENDED not set — {fallbacks}")
+    return notes
+
+
 def check(source: str = ".", config: str | None = None, *, include_tests: bool = False) -> dict[str, Any]:
     """Cross-check the code under *source* with its ``gernas.yaml``."""
     path = _config_for(source, config)
@@ -131,17 +166,30 @@ def check(source: str = ".", config: str | None = None, *, include_tests: bool =
             "config": path,
             "errors": [f"{path} not found — run Initialise (gernas init) first"],
             "warnings": [],
+            "notes": [],
             "sites": 0,
         }
     try:
         catalogue = load(path)
     except SettingsError as exc:
-        return {"config": path, "errors": [f"{path}: {e}" for e in exc.errors], "warnings": [], "sites": 0}
+        return {
+            "config": path,
+            "errors": [f"{path}: {e}" for e in exc.errors],
+            "warnings": [],
+            "notes": [],
+            "sites": 0,
+        }
 
     errors: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = [f"{os.path.basename(path)}: {message}" for message in catalogue.deprecations]
     file = os.path.basename(path)
 
+    # a TODO left by Initialise is fine on a laptop, never on a shared environment
+    environment = (os.environ.get("GERNAS_ENVIRONMENT") or str(catalogue.application.get("environment", ""))).lower()
+    if environment.strip() in ("", "local"):
+        warnings += placeholder_errors(catalogue, file)
+    else:
+        errors += placeholder_errors(catalogue, file)
     # a decorator in a file that cannot be imported records nothing — and breaks the service
     errors += [f"{problem} — fix it before running" for problem in broken(source, include_tests=include_tests)]
 
@@ -215,7 +263,8 @@ def check(source: str = ".", config: str | None = None, *, include_tests: bool =
         )
     warnings += framework_todo(project)
 
-    return {"config": path, "errors": errors, "warnings": warnings, "sites": len(sites)}
+    notes = recommended_notes(catalogue)
+    return {"config": path, "errors": errors, "warnings": warnings, "notes": notes, "sites": len(sites)}
 
 
 def run(source: str = ".", config: str | None = None, *, as_json: bool = False) -> int:
@@ -228,6 +277,8 @@ def run(source: str = ".", config: str | None = None, *, as_json: bool = False) 
             print(f"  ERROR   {line}")
         for line in report["warnings"]:
             print(f"  WARNING {line}")
+        for line in report.get("notes", []):
+            print(f"  NOTE    {line}")
         verdict = "FAIL" if report["errors"] else "PASS"
         print(
             f"RESULT: {verdict} ({report['sites']} decorated function(s), "

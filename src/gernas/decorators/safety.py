@@ -57,6 +57,7 @@ def infer_decision(result: Any) -> tuple[str, str | None]:
 
 class GuardrailSpec(Spec):
     op = SpanName.GUARDRAIL
+    infer_failure = False  # a deny is a decision, not an error
 
     def __init__(
         self,
@@ -75,9 +76,15 @@ class GuardrailSpec(Spec):
         if isinstance(self.risk_classification, str):
             safe_set(span, Ctx.RISK_CLASSIFICATION, self.risk_classification)
 
-    def _decide(self, span: Any, call: Call, decision: str, category: Any) -> None:
+    def _decide(self, span: Any, call: Call, decision: str, category: Any, result: Any = None) -> None:
         call.state["decision"] = decision
         safe_set(span, Ctx.POLICY_DECISION, decision)
+        inspectable = isinstance(result, dict) or hasattr(result, "risk_level")
+        level = get_field(result, "risk_level", "severity") if inspectable else None
+        safe_set(span, Ctx.RISK_LEVEL, str(level) if level else ("high" if decision == "deny" else "safe"))
+        triggered = get_field(result, "policy_triggered", "rule_id") if result is not None else None
+        if isinstance(triggered, str) and triggered:
+            safe_set(span, Ctx.POLICY_TRIGGERED, triggered[:64])
         if callable(self.risk_classification):
             category = resolve(self.risk_classification, call, category) or category
         if isinstance(category, str) and category and not isinstance(self.risk_classification, str):
@@ -93,7 +100,7 @@ class GuardrailSpec(Spec):
             decision, category = (raw.lower(), None) if isinstance(raw, str) else infer_decision(raw)
         else:
             decision, category = infer_decision(result)
-        self._decide(span, call, decision if decision in _DECISIONS else "allow", category)
+        self._decide(span, call, decision if decision in _DECISIONS else "allow", category, result)
 
     def failure(self, span: Any, call: Call, exc: BaseException) -> bool:
         if _is_block_error(exc):
@@ -132,6 +139,7 @@ def _trace_guardrail(
 
 class ContentSafetySpec(Spec):
     op = SpanName.CONTENT_SAFETY
+    infer_failure = False  # a block is a decision, not an error
 
     def __init__(
         self,
@@ -165,6 +173,7 @@ class ContentSafetySpec(Spec):
         blocked = bool(blocked)
         call.state["blocked"] = blocked
         safe_set(span, Ctx.CONTENT_BLOCKED, blocked)
+        safe_set(span, Ctx.POLICY_DECISION, "deny" if blocked else "allow")
         if isinstance(category, str) and category:
             safe_set(span, Ctx.SAFETY_CATEGORY, category)
         level = level or self.risk_level or ("high" if blocked else "safe")

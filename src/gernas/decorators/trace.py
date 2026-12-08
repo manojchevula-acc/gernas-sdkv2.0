@@ -6,16 +6,20 @@ the kind (``agents`` → ``agent.run``, ``tools`` → ``tool.call``, ``use_cases
 values. ``kind=`` overrides the file, and any other keyword argument is an explicit
 value that overrides the file for this call site.
 
-Values in the file are fixed (``tool_type: api``), read from an argument
-(``{from_arg: message.transactionId}``) or read from the result
-(``{from_result: status}``). Rules (``failed_when``, ``outcome``, ``deny_when``,
-``blocked_when``, ``stale_when``) are declarative — the file never contains code.
+Every key of an entry is a span attribute (:mod:`gernas.keys`). The SDK fills each one
+itself; a value in the file — fixed (``tool_type: api``), from an argument
+(``$args.message.sessionId``) or from the result (``$result.status``) — overrides it.
+``execution_status`` / ``error_category`` override the SDK's own failure detection
+(:mod:`gernas.outcome`).
 
-Request context (``session_id``, ``task_id``, ``transaction_id``, ``channel``,
-``user_id``, ``principal_type``, ``tenant``, ``department``) set on any entry is bound
-around the call; inside a use case it is **sticky** — it stays for the rest of that use
-case. ``context_from: {from_arg: <argument>}`` continues the trace carried by that
-argument (HTTP headers, Service Bus ``application_properties``, a message).
+Request context (``session_id``, ``task_id``, ``channel``, ``user_id``,
+``principal_type``, ``tenant``, ``department``) is bound around the call; inside a use
+case it is **sticky** — it stays for the rest of that use case. At a ``use_cases`` /
+``context`` entry the SDK finds it by itself (:mod:`gernas.discovery`) along with the
+caller's trace headers; a value in the file wins.
+
+Deprecated keys (``failed_when`` & co, ``transaction_id``, ``context_from``,
+``sticky_context``, the retrieval ``*_field`` keys) still work for one release.
 
 Resolution happens on the **first call**, not at decoration time: decorators run at
 import, often before the file is read. When no catalogue is published yet, the first
@@ -40,7 +44,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from gernas import settings
+from gernas import discovery, settings
 from gernas.declarative import (
     FROM_ARG,
     RuleFailure,
@@ -139,10 +143,23 @@ _REQUIRED: dict[str, str] = {
 }
 
 _RETRIEVAL_FIELDS = {"score_field": "score", "id_field": "source_id", "version_field": "document_version"}
+#: overrides of the SDK's own failure detection, handed to the engine (Spec.status_override)
+_OUTCOME_KEYS = ("execution_status", "error_category")
 #: file keys that are handled by rules / context / mappers rather than passed through
 _SKIP_KEYS = frozenset(
-    {"context_from", "llm", "result_list", "status_field", "sticky_context", *_RETRIEVAL_FIELDS, *settings._RULE_KEYS}
+    {
+        "context_from",
+        "llm",
+        "result_list",
+        "status_field",
+        "sticky_context",
+        *_RETRIEVAL_FIELDS,
+        *settings._RULE_KEYS,
+        *_OUTCOME_KEYS,
+    }
 )
+#: kinds whose entry is a request root: the SDK discovers request context and the carrier
+_ROOT_KINDS = ("use_case", "context")
 
 
 def _strict() -> bool:
@@ -162,6 +179,22 @@ def _hitl_factory() -> Callable[..., Any]:
     from gernas.hitl import _trace_hitl  # imported lazily: gernas.hitl is outside this package
 
     return _trace_hitl
+
+
+def _outcome_resolver(fn: Callable[..., Any], value: Any) -> Callable[[Any, Any], Any] | None:
+    """``callable(call, result)`` for an ``execution_status`` / ``error_category`` value."""
+    if value is None:
+        return None
+    if dynamic_source(value) is None:
+        return lambda call, result, v=value: v
+    return lambda call, result, v=value: read_value(fn, v, call.args, call.kwargs, result)
+
+
+def _default_request_type(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        return discovery.request_type(fn, args, kwargs) or name
+
+    return resolve
 
 
 def _attribute_key(kind: str, key: str) -> str | None:
@@ -250,6 +283,10 @@ def _build(fn: F, name: str, kind: str, values: Mapping[str, Any]) -> Callable[.
             continue
         param = aliases.get(key, key)
         source = dynamic_source(value)
+        if source is None and kind == "hitl" and key in _RESULT_PARAMS["hitl"]:
+            # the approval span is opened by the result: a fixed value still has to arrive that way
+            kwargs[_RESULT_PARAMS["hitl"][key]] = lambda result, v=value: v
+            continue
         if source is None:
             if param in accepted:
                 kwargs[param] = value
@@ -282,17 +319,22 @@ def _build(fn: F, name: str, kind: str, values: Mapping[str, Any]) -> Callable[.
 
     if name_param and name_param in accepted and name_param not in kwargs:
         kwargs[name_param] = name
+    if kind == "use_case" and "request_type" in accepted and "request_type" not in kwargs:
+        kwargs["request_type"] = _default_request_type(fn, name)
     try:
         wrapped = factory(**{k: v for k, v in kwargs.items() if k in accepted})(fn)
     except (TypeError, ValueError) as exc:
         _warn_once(name, f"cannot be traced as {kind}: {exc}")
         return None
-    if static or from_args or from_result:
+    status = _outcome_resolver(fn, values.get("execution_status"))
+    category = _outcome_resolver(fn, values.get("error_category"))
+    if static or from_args or from_result or status or category:
         spec = getattr(wrapped, "__gernas_spec__", None)
         if spec is None:
             _warn_once(name, f"extra attributes are not supported for {kind}; they are not recorded")
         else:
             spec.extras = (tuple(static), tuple(from_args), tuple(from_result))
+            spec.status_override, spec.category_override = status, category
     return wrapped
 
 
@@ -311,12 +353,16 @@ class _Plan:
     kind: str
     original: Callable[..., Any]
     context: dict[str, Any] = field(default_factory=dict)
-    carrier: Any = None  # the context_from value
+    carrier: Any = None  # the context_from value (deprecated: the carrier is found by itself)
     sticky: bool = True  # use case only: values learned inside stay for the rest of it
 
     @property
+    def root(self) -> bool:
+        return self.kind in _ROOT_KINDS
+
+    @property
     def needs_scope(self) -> bool:
-        return bool(self.context or self.carrier is not None or self.kind == "use_case") or _sticky.get() is not None
+        return bool(self.context or self.carrier is not None or self.root) or _sticky.get() is not None
 
     def _own_entries(self, args: tuple, kwargs: Mapping[str, Any]) -> dict[str, str]:
         """This call's context entries; ``only_if_missing`` values never replace one the request carries."""
@@ -324,6 +370,10 @@ class _Plan:
 
         resolved: dict[str, Any] = {}
         weak: dict[str, Any] = {}
+        if self.root:
+            # found by the SDK: never replaces a value the file names or the request carries
+            found = discovery.discover(self.original, args, kwargs)
+            weak.update({k: v for k, v in found.items() if k not in self.context})
         for key, value in self.context.items():
             target = weak if only_if_missing(value) else resolved
             if dynamic_source(value) == FROM_ARG:
@@ -335,6 +385,10 @@ class _Plan:
                     value = None
             if value is not None and value != "":
                 target[key] = str(value)
+        for first, second in (("session_id", "task_id"), ("task_id", "session_id")):
+            for target in (resolved, weak):
+                if first in target and second not in resolved and second not in weak and "transaction_id" not in target:
+                    weak[second] = target[first]
         entries = {k: v for k, v in (context_entries(**weak) if weak else {}).items() if baggage_value(k) is None}
         entries.update(context_entries(**resolved) if resolved else {})
         return entries
@@ -346,8 +400,13 @@ class _Plan:
             try:
                 from gernas.context import attach_headers, bind_entries, carrier_headers
 
-                if self.carrier is not None:
-                    headers = carrier_headers(read_value(self.original, self.carrier, args, kwargs))
+                source = (
+                    read_value(self.original, self.carrier, args, kwargs)
+                    if self.carrier is not None
+                    else (discovery.carrier(self.original, args, kwargs) if self.root else None)
+                )
+                if source is not None:
+                    headers = carrier_headers(source)
                     if headers:
                         stack.enter_context(attach_headers(headers))
                 store = _sticky.get()

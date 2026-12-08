@@ -101,15 +101,17 @@ If the output is redirected (CI, a pipe), `gernas` prints this list instead of t
 Choose **1** in the menu (or run `gernas init .`). There are no questions:
 
 ```text
-  created .\gernas.yaml
-  next: fill in application: (ask the platform team for the registered ids),
-        rename or delete the EXAMPLE entries, then run Check my setup (gernas check .)
+  created .\gernas.yaml (and gernas.schema.json for editor completion)
+  next: fill in application: (ask the platform team for the registered ids) and every TODO,
+        then run Check my setup (gernas check .)
 ```
 
-The file is built from the template that ships with the package: the identity block, the
-laptop exporter (`logs/telemetry.jsonl`), the model SDKs found in your code, and every
-section with one live **EXAMPLE** entry to rename to your function or delete. Functions that
-already carry `@gernas.trace` get their own entry. An existing `gernas.yaml` is never
+The file holds the identity block, the laptop exporter (`logs/telemetry.jsonl`), the model
+SDKs found in your code, and **one entry per `@gernas.trace` function**, filed under the
+section its name suggests. In each entry the **REQUIRED** keys are filled in; every other key
+is a commented hint, **RECOMMENDED** first, saying what the SDK records when you leave it
+out. Every key is a span attribute: the SDK fills it by itself, and you uncomment a key only
+when the SDK cannot know the value or gets it wrong. An existing `gernas.yaml` is never
 overwritten without asking (`--force` on the command line); the old file is kept as
 `gernas.yaml.bak-<time>`. Every key is documented in `gernas.template.yaml` in the package.
 
@@ -168,15 +170,22 @@ The section decides the span. Add an entry under the matching section:
 
 ```yaml
 use_cases:
-  handle_message:
-    transaction_id: {from_arg: message.transactionId}
-    context_from: {from_arg: application_properties}
+  handle_message: {}                  # session, caller's trace, outcome: found by the SDK
 
 agents:
   lc_compliance:
-    agent_type: worker
-    failed_when: {field: agent_run_status, equals: false}
+    agent_type: worker                # REQUIRED — a returned agent_run_status: false is an error
+
+tools:
+  appian_callback_post:
+    tool_type: api                    # REQUIRED — a returned status_code >= 500 is an error
+    dependency: appian                # RECOMMENDED — a friendly name for the dependency map
 ```
+
+There are no rules to write: the SDK reads failures, outcomes and decisions from what the
+function returns. When its value is wrong for your data, write that attribute —
+`execution_status: {from: $result.state, map: {REJECTED: error}, default: ok}`. Values are
+fixed, `${ENV:-default}`, `$args.<path>` (an argument) or `$result.<path>` (the return value).
 
 `use_cases` → `use_case.request` · `agents` → `agent.run` · `tools` → `tool.call` ·
 `retrievers` → `retrieval.search` · `llms` → `llm.call` · `guardrails` → `guardrail.check` ·

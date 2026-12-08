@@ -163,9 +163,7 @@ def handle_check(payload: dict) -> dict:
 ''',
         yaml="""\
 use_cases:
-  handle_check:
-    transaction_id: {from_arg: payload.transactionId}
-    failed_when: {field: status, equals: failed}
+  handle_check: {}        # session from payload.transactionId, channel api, outcome: by the SDK
 """,
     ),
     "servicebus": Guide(
@@ -175,7 +173,7 @@ use_cases:
         where=(
             "Messages sent with ServiceBusSender carry the trace to the consumer with no code.",
             "Put @gernas.trace on the function that handles ONE message (not on the receive loop)",
-            "and list it under use_cases:; context_from joins the sender's trace.",
+            "and list it under use_cases:; the sender's trace is continued by itself.",
         ),
         example='''\
 import json
@@ -196,9 +194,7 @@ def main(connection: str) -> None:
 ''',
         yaml="""\
 use_cases:
-  handle_message:
-    transaction_id: {from_arg: message.transactionId}
-    context_from: {from_arg: application_properties}
+  handle_message: {}      # session from message.transactionId, trace from application_properties
 """,
     ),
     "python": Guide(
@@ -227,8 +223,7 @@ def handle_request(request: dict) -> dict:
 ''',
         yaml="""\
 use_cases:
-  handle_request:
-    transaction_id: {from_arg: request.transactionId}
+  handle_request: {}      # session from request.transactionId
 agents:
   kyc_agent:
     agent_type: worker

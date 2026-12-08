@@ -55,12 +55,19 @@ class StepSpec(Spec):
     def start(self, span: Any, call: Call) -> None:
         val = lambda v: resolve(v, call) if callable(v) else v  # noqa: E731
         attempt = val(self.attempt_number)
+        if attempt is None:
+            attempt = call.arg("attempt", default=call.arg("attempt_number"))
+        plan_id = val(self.plan_id) or call.arg("plan_id")
+        run = current_run()
+        if not plan_id and run is not None and run.plan_id:
+            plan_id = run.plan_id  # the step belongs to the run's latest plan
+            safe_set(span, Ctx.PLAN_STEP_COUNT, run.plan_step_count)
         _stamp_step(
             span,
             str(val(self.step_id) or getattr(call.fn, "__name__", "step")),
             self.step_type,
             attempt if isinstance(attempt, int) else 1,
-            val(self.plan_id),
+            plan_id,
         )
 
 
@@ -132,6 +139,7 @@ class PlanningSpec(Spec):
             or f"plan_{uuid.uuid4().hex[:16]}"
         )
         attempt = call.arg(self.attempt_arg)
+        call.state["plan_id"] = str(plan_id)
         safe_set(span, Ctx.PLAN_ID, str(plan_id))
         safe_set(span, Ctx.ATTEMPT_NUMBER, attempt if isinstance(attempt, int) else 1)
 
@@ -144,6 +152,9 @@ class PlanningSpec(Spec):
         items = as_list(steps) if steps is not None else None
         if items is not None:
             safe_set(span, Ctx.PLAN_STEP_COUNT, len(items))
+        run = current_run()
+        if run is not None:
+            run.plan_id, run.plan_step_count = call.state.get("plan_id"), (len(items) if items is not None else None)
 
     def finish(self, span: Any, call: Call, exc: BaseException | None) -> None:
         run = current_run()

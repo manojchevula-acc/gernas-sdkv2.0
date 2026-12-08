@@ -16,8 +16,18 @@ from gernas.tracer import safe_set
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-_SCORE = ("score", "relevance_score", "rerank_score", "similarity")
-_SOURCE = ("source_id", "doc_id", "document_id", "id", "source")
+_SCORE = (
+    "score",
+    "@search.score",
+    "@search.reranker_score",
+    "relevance_score",
+    "rerank_score",
+    "similarity_score",
+    "similarity",
+    "relevance",
+    "_score",
+)
+_SOURCE = ("source_id", "doc_id", "document_id", "chunk_id", "id", "key", "source")
 _VERSION = ("document_version", "doc_version", "version")
 
 
@@ -43,9 +53,31 @@ def first_source(item: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def _client_index(call: Call) -> Any:
+    """The index of a search client the decorated method belongs to (Azure ``SearchClient``)."""
+    owner = call.args[0] if call.args else None
+    if owner is None or isinstance(owner, (str, bytes, int, float, dict, list, tuple)):
+        return None
+    for name in ("_index_name", "index_name"):
+        value = getattr(owner, name, None)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _azure_strategy(call: Call) -> str | None:
+    """Azure AI Search: hybrid / vector / keyword from the shape of the query arguments."""
+    vector = call.arg("vector_queries")
+    if vector is None:
+        return None
+    text = call.arg("search_text")
+    return "hybrid" if text not in (None, "", "*") else "vector"
+
+
 class RetrievalSpec(Spec):
     op = SpanName.RETRIEVAL
     kind = "CLIENT"
+    infer_failure = False  # an empty result is an answer, not an error
 
     def __init__(
         self,
@@ -64,12 +96,17 @@ class RetrievalSpec(Spec):
         self.failure_from = failure_from
 
     def start(self, span: Any, call: Call) -> None:
-        top_k = self.top_k if self.top_k is not None else call.arg("top_k", default=call.arg("k"))
+        top_k = self.top_k
+        if top_k is None:
+            top_k = call.arg("top_k", default=call.arg("k", default=call.arg("top")))
         index_id = resolve(self.index_id, call) if callable(self.index_id) else self.index_id
+        if not index_id:
+            named = call.arg("index_id", default=call.arg("index", default=call.arg("index_name")))
+            index_id = named or _client_index(call)
         call.state["index_id"] = index_id
         safe_set(span, Ctx.TOP_K, top_k if isinstance(top_k, int) else None)
         safe_set(span, Ctx.INDEX_ID, index_id)
-        safe_set(span, Ctx.RETRIEVAL_STRATEGY, self.strategy)
+        safe_set(span, Ctx.RETRIEVAL_STRATEGY, self.strategy or _azure_strategy(call))
         safe_set(span, Ctx.KNOWLEDGE_DOMAIN, self.knowledge_domain)
         if isinstance(self.query_rewritten, bool):
             safe_set(span, Ctx.QUERY_REWRITTEN, self.query_rewritten)
@@ -86,23 +123,29 @@ class RetrievalSpec(Spec):
             safe_set(span, Ctx.SOURCE_ID, first_source(items[0]))
             version = _first(items[0][0] if isinstance(items[0], (tuple, list)) else items[0], _VERSION)
             safe_set(span, Ctx.DOCUMENT_VERSION, None if version is None else str(version))
+        from gernas import outcome
+
         decision = (
             resolve(self.authorization_decision, call, result)
             if callable(self.authorization_decision)
             else self.authorization_decision
         )
-        safe_set(span, Ctx.AUTHORIZATION_DECISION, decision)
+        safe_set(span, Ctx.AUTHORIZATION_DECISION, decision or outcome.authorization_decision(result))
         if callable(self.query_rewritten):
             flag = resolve(self.query_rewritten, call, result)
-            if flag is not None:
-                safe_set(span, Ctx.QUERY_REWRITTEN, bool(flag))
+        elif self.query_rewritten is None:
+            flag = outcome.query_rewritten(result)
+        else:
+            flag = None
+        if flag is not None:
+            safe_set(span, Ctx.QUERY_REWRITTEN, bool(flag))
 
     def finish(self, span: Any, call: Call, exc: BaseException | None) -> None:
         record(
             Metric.RETRIEVAL_CALLS,
             {
                 Ctx.INDEX_ID: call.state.get("index_id"),
-                Ctx.EXECUTION_STATUS: "error" if exc else "ok",
+                Ctx.EXECUTION_STATUS: "error" if exc else call.state.get("execution_status", "ok"),
                 Ctx.EMPTY_RESULT: call.state.get("count", 0) == 0 if exc is None else None,
             },
         )

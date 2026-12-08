@@ -63,6 +63,16 @@ def _marked(fn: Any) -> bool:
     return getattr(fn, _MARK, False)
 
 
+def _observe(method: str, host: str, path: str) -> None:
+    """An outgoing HTTP call inside a ``tool.call`` names that tool's dependency and operation."""
+    try:
+        from gernas.decorators.tool import observe_http
+
+        observe_http(str(method or ""), str(host or ""), str(path or ""))
+    except Exception:  # noqa: BLE001 - propagation must not break the request
+        pass
+
+
 def _patch_threads() -> bool:
     import concurrent.futures
     import threading
@@ -105,7 +115,10 @@ def _patch_httpx() -> bool:
         return False
 
     def inject(request: Any) -> None:
-        _inject_headers(request.headers, getattr(getattr(request, "url", None), "host", "") or "")
+        url = getattr(request, "url", None)
+        host = getattr(url, "host", "") or ""
+        _inject_headers(request.headers, host)
+        _observe(getattr(request, "method", ""), host, getattr(url, "path", "") or "")
 
     if not _marked(httpx.Client.send):
         original = httpx.Client.send
@@ -146,8 +159,10 @@ def _patch_requests() -> bool:
         try:
             # a request already carrying traceparent was propagated explicitly
             # (GernasRequestsSession): its headers are left exactly as that adapter set them
+            parts = urlsplit(request.url)
             if "traceparent" not in request.headers:
-                _inject_headers(request.headers, urlsplit(request.url).hostname or "")
+                _inject_headers(request.headers, parts.hostname or "")
+            _observe(getattr(request, "method", "") or "", parts.hostname or "", parts.path)
         except Exception:  # noqa: BLE001 - propagation must not break the request
             pass
         return original(self, request, **kwargs)
@@ -195,6 +210,7 @@ def _patch_servicebus() -> bool:
         @functools.wraps(original)
         def send_messages(self: Any, message: Any, *args: Any, **kwargs: Any) -> Any:
             _inject_messages(message)
+            _observe("", str(getattr(self, "entity_name", "") or ""), "")
             return original(self, message, *args, **kwargs)
 
         setattr(send_messages, _MARK, True)
@@ -209,6 +225,7 @@ def _patch_servicebus() -> bool:
         @functools.wraps(original_async)
         async def send_messages_async(self: Any, message: Any, *args: Any, **kwargs: Any) -> Any:
             _inject_messages(message)
+            _observe("", str(getattr(self, "entity_name", "") or ""), "")
             return await original_async(self, message, *args, **kwargs)
 
         setattr(send_messages_async, _MARK, True)

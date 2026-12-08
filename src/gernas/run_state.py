@@ -49,6 +49,9 @@ class RunState:
     loop_repeat_count: int = 0
     max_step_violation: bool = False
     termination_override: str | None = None
+    #: the latest plan generated in this run (agent.plan) — later steps belong to it
+    plan_id: str | None = None
+    plan_step_count: int | None = None
     _calls: Counter = field(default_factory=Counter, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 

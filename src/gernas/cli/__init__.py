@@ -1,4 +1,4 @@
-"""``gernas`` command-line entry point: the menu, or init | check | docs."""
+"""``gernas`` command-line entry point: the menu, or init | check | docs | schema."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 import sys
 
 #: the commands, each a module of this package with a ``main(argv)``
-COMMANDS = ("init", "check", "docs")
+COMMANDS = ("init", "check", "docs", "schema")
 
 HELP = (
     "usage: gernas [command]\n\n"
@@ -15,7 +15,8 @@ HELP = (
     "  gernas init [dir]      write gernas.yaml with defaults (--force overwrites, keeping a backup)\n"
     "  gernas check [dir]     check the code and gernas.yaml together; exit 1 on errors (CI gate)\n"
     "  gernas docs [name]     how to instrument one framework:\n"
-    "                         langgraph | langchain | agent_framework | fastapi | servicebus | python"
+    "                         langgraph | langchain | agent_framework | fastapi | servicebus | python\n"
+    "  gernas schema [dir]    write gernas.schema.json: completion and live checks of gernas.yaml in the editor"
 )
 
 

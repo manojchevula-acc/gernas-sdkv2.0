@@ -40,9 +40,10 @@ Put `gernas.yaml` in the **root of your project** — the folder your app runs f
 (`WORKDIR` in the Dockerfile). The SDK looks for it in the working directory, then next to
 your main script, or wherever `GERNAS_CONFIG_PATH` points.
 
-> The file has every section with one EXAMPLE entry to rename or delete; functions already
-> decorated get their own entry. Look up any key in the template. For your framework's
-> adapter and a working example: menu **3**, or `gernas docs <framework>`.
+> The file has one entry per decorated function: REQUIRED keys filled in, every other key a
+> commented hint (RECOMMENDED first) saying what the SDK records without it. Look up any key
+> in the template. For your framework's adapter and a working example: menu **3**, or
+> `gernas docs <framework>`.
 
 ### 3. Fill in `application:` — mandatory
 
@@ -98,30 +99,28 @@ Do not decorate small helpers or loops — tens of spans per request, not thousa
 
 ### 5. Describe each decorated function in `gernas.yaml`
 
-Keep only the sections you use from the template, rename the entry keys to your names, and
-fill in the values. Example for the functions above:
+Every key of an entry is a span attribute. The SDK fills each one by itself; you write the
+REQUIRED keys and correct only what it cannot know. Example for the functions above:
 
 ```yaml
 use_cases:
-  handle_message:
-    transaction_id: {from_arg: message.transactionId}       # groups the whole request
-    request_type: {from_arg: message.request_data.requested_process}
-    context_from: {from_arg: application_properties}        # continues the sender's trace
+  handle_message:                                           # session = message.transactionId,
+    request_type: $args.message.request_data.requested_process  # trace continued, outcome: by the SDK
 
 agents:
   lc_compliance:
-    agent_type: worker                                      # required
-    failed_when: {field: agent_run_status, equals: false}   # returned "failed" = error
+    agent_type: worker                                      # REQUIRED; agent_run_status: false = error
 
 tools:
   appian_callback_post:
-    tool_type: api
-    dependency: appian
-    failed_when: {field: status_code, gte: 500}
+    tool_type: api                                          # REQUIRED; status_code >= 500 = error
+    dependency: appian                                      # RECOMMENDED
 ```
 
-Values are **fixed**, **`${ENV}`**, **`{from_arg: path}`** (read from the call's arguments) or
-**`{from_result: path}`** (read from the return value). The template explains every key.
+Values are **fixed**, **`${ENV:-default}`**, **`$args.<path>`** (read from the call's arguments),
+**`$result.<path>`** (read from the return value) or **`{from: $result.<path>, map: {...}, default: ...}`**.
+There are no rules: to correct a failure the SDK detects, write `execution_status`. The
+template lists every key with its tier and what the SDK records without it.
 
 ### 6. Check — before every commit (and in CI)
 
@@ -151,9 +150,10 @@ adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 
 - [ ] `gernas.yaml` is in the project root and is copied into the image.
 - [ ] `application:` has your registered `use_case_id`, `application_id`, `business_domain`.
-- [ ] Every request entry point is under `use_cases:` with a `transaction_id`.
-- [ ] Every agent has `agent_type`; agents that return a failure flag have `failed_when`.
-- [ ] Every API / DB call has `tool_type` and `dependency`.
+- [ ] Every request entry point is under `use_cases:`; its spans carry your business id as `session_id` (else write `session_id: $args.…`).
+- [ ] Every entry has its REQUIRED keys (`gernas check` fails otherwise) and no `TODO` is left.
+- [ ] The RECOMMENDED keys `gernas check` lists as NOTE are filled where the dashboards need them (`dependency`, `model_id`, `index_id`, `agent_version` …).
+- [ ] No deprecated key is left (`failed_when`, `transaction_id`, `context_from` … — `gernas check` warns).
 - [ ] No secrets in `gernas.yaml` (the loader refuses them anyway).
 - [ ] No telemetry code besides `@gernas.trace` (no other decorator, no `request_context`, `wrap_in_context`, `configure_asgi_app`, event hooks).
 - [ ] `gernas check .` passes and runs in CI.

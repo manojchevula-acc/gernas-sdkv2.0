@@ -1,173 +1,160 @@
-"""The shipped template is complete, valid, and the only source of generated config."""
+"""The shipped template and `gernas init` come from one key table (gernas.keys), and every
+key in it is a span attribute the collector keeps."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from gernas import settings
-from gernas.cli import init
+import yaml
 
+from gernas import keys, settings
+from gernas.attributes import REGISTRY
+from gernas.cli import init
+from gernas.cli import template as template_builder
+
+ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = Path(settings.__file__).parent / init.TEMPLATE_NAME
 TEXT = TEMPLATE.read_text(encoding="utf-8")
-_TOP = re.compile(r"^([a-z_]+):", re.MULTILINE)
+_PREFIX = "gernas" + "."
 
 
-def _blocks(text: str) -> dict[str, str]:
-    starts = [(m.group(1), m.start()) for m in _TOP.finditer(text)]
-    ends = [s for _, s in starts[1:]] + [len(text)]
-    return {name: text[start:end] for (name, start), end in zip(starts, ends, strict=True)}
+def _allowlist() -> set[str]:
+    config = yaml.safe_load((ROOT / "collector" / "otel-collector-config.yaml").read_text(encoding="utf-8"))
+    return set(config["processors"]["redaction/deny_by_default"]["allowed_keys"])
 
 
-def _mentions(block: str, key: str) -> bool:
-    # active (`  key:`) or commented-out alternative (`  # key:`)
-    return re.search(rf"^[ #]*{re.escape(key)}:", block, re.MULTILINE) is not None
+# ── the key table ────────────────────────────────────────────────────────────
+
+
+def test_every_key_is_a_span_attribute_of_its_kind():
+    for kind, table in keys.KEYS.items():
+        attributes = (
+            settings.kind_attributes(kind) | {"execution_status", "error_category"} | set(settings.CONTEXT_KEYS)
+        )
+        for key in table:
+            assert key in attributes, (kind, key)
+
+
+def test_every_key_reaches_the_dashboards_through_the_collector_allowlist():
+    allowed = _allowlist()
+    for kind, table in keys.KEYS.items():
+        for key in table:
+            attribute = _PREFIX + ("tokenized_user_id" if key == "user_id" else key)
+            assert attribute in REGISTRY, (kind, key)
+            assert attribute in allowed, (kind, key)
+
+
+def test_no_key_the_sdk_measures_or_generates_is_accepted():
+    for kind in keys.KEYS:
+        assert not set(keys.KEYS[kind]) & settings.SDK_OWNED_KEYS, kind
+
+
+def test_every_key_has_one_tier_an_example_and_a_fallback():
+    for kind, table in keys.KEYS.items():
+        for key, (tier, example, sdk) in table.items():
+            assert tier in keys.TIERS and example and sdk, (kind, key)
+
+
+def test_required_keys_are_the_loader_required_keys():
+    for kind in keys.KEYS:
+        assert tuple(settings._REQUIRED_BY_KIND.get(kind, ())) == keys.required(kind)
+
+
+def test_every_removed_key_says_what_to_write_instead():
+    for kind in keys.KEYS:
+        for key in settings.legacy_keys(kind):
+            assert key in keys.REMOVED, (kind, key)
+
+
+# ── the template ─────────────────────────────────────────────────────────────
+
+
+def test_the_template_is_generated_from_the_key_table():
+    assert TEXT == template_builder.build(), "stale — run: python -m gernas.cli.template"
 
 
 def test_the_template_validates():
-    assert settings.validate(TEMPLATE) == []
+    assert settings.validate(TEMPLATE, environ={}) == []
 
 
 def test_the_template_has_every_section():
-    missing = settings._TOP_LEVEL - set(_blocks(TEXT)) - {"use_case"}  # use_case: legacy alias of use_cases:
-    assert not missing
+    blocks = set(re.findall(r"^([a-z_]+):", TEXT, re.MULTILINE))
+    assert not settings._TOP_LEVEL - blocks - {"use_case"}  # use_case: legacy alias of use_cases:
 
 
-def test_the_template_explains_every_key_of_every_section():
-    blocks = _blocks(TEXT)
-    generic = {*settings.CONTEXT_KEYS, "context_from", "failed_when"}
-    missing = {
-        section: sorted(k for k in settings.allowed_keys(kind) - generic if not _mentions(blocks[section], k))
-        for section, kind in settings.SECTIONS.items()
-    }
-    assert not {s: k for s, k in missing.items() if k}
-    assert not [k for k in sorted(generic) if not _mentions(TEXT, k)]
-    assert not [k for k in settings._AUTO_KEYS if not _mentions(blocks["auto"], k)]
+def test_the_template_explains_every_key_with_its_tier():
+    for section, kind in settings.SECTIONS.items():
+        block = TEXT.split(f"\n#  {section.upper()}  →")[1].split(f"\n{section}: {{}}")[0]
+        for key, (tier, _example, _sdk) in keys.KEYS[kind].items():
+            label = {keys.REQUIRED: "REQUIRED", keys.RECOMMENDED: "RECOMMENDED", keys.OPTIONAL: "optional"}[tier]
+            assert re.search(rf"^#  {re.escape(key)}\s+{label}\s", block, re.MULTILINE), (section, key)
 
 
-def test_the_template_covers_every_framework_and_adapter():
+def test_the_template_points_at_every_adapter_and_automatic_capture():
     for needle in (
         "LangGraph",
         "LangChain",
         "Microsoft Agent Framework",
-        "track_langgraph",
-        "track_langchain",
-        "track_agent_framework",
         "auto.asgi",
         "auto.servicebus",
-        "auto.http_clients",
         "auto.threads",
     ):
         assert needle in TEXT
 
 
-def test_the_template_maps_every_dashboard_panel_to_a_key():
-    for panel in (
-        "Telemetry export",
-        "Identity",
-        "Use-case volume",
-        "End-to-end traceability",
-        "Agent runs",
-        "Model calls",
-        "Cost",
-        "Tool calls",
-        "Retrieval quality",
-        "Guardrails",
-        "Business outcome",
-    ):
-        assert panel in TEXT
+# ── gernas init ──────────────────────────────────────────────────────────────
 
 
-
-
-def _render(names: list[str] | None = None, functions: set[str] = frozenset()) -> str:
-    return init.render(["handle_message"] if names is None else names, "demo", ["azure_openai"], functions)
-
-
-def test_the_generated_file_reuses_the_template_banners():
-    text = _render()
-    blocks = init.template_sections()
-    for section in ("application", "export", "auto", "use_cases"):
-        title = "\n".join(blocks[section][0][:3])  # the three-line heading, not the whole table
-        assert title in text
+def _render(names: list[str] | None = None) -> str:
+    return init.render(["handle_message"] if names is None else names, "demo", ["azure_openai"])
 
 
 def test_the_generated_file_carries_the_answers():
     text = _render()
     assert "${GERNAS_SERVICE_NAME:-demo}" in text
-    assert "${GERNAS_USE_CASE_ID:-demo}" in text
     assert "  handle_message:" in text
+    assert text.startswith("# yaml-language-server: $schema=./gernas.schema.json")
 
 
-
-
-def test_the_generated_file_omits_the_keys_the_sdk_works_out():
-    text = _render()
-    for derived in (
-        "agent_run_id",
-        "parent_run_id",
-        "delegation_path",
-        "termination_reason",
-        "step_count",
-        "model_version",
-        "token_input",
-        "estimated_cost",
-        "result_count",
-        "ranking_score",
-        "source_id",
-        "document_version",
-        "plan_step_count",
-        "request_size_bytes",
-        "memory_size_bytes",
-        "execution_status",
-    ):
-        assert f"    {derived}:" not in text
-
-
-def test_every_section_lists_every_key_the_owner_can_supply_as_live_yaml():
-    text = _render()
-    catalogue_text = text.split("# Every section below lists every key")[1]
-    assert "\n  # " not in catalogue_text  # only comments to the right of a value carry "#"
-    for section, rows in init._ENTRY_KEYS.items():
-        kind = settings.SECTIONS[section]
-        for key, _value, _what in rows:
-            assert key in settings.allowed_keys(kind), (section, key)
-        block = catalogue_text.split(f"\n{section}:")[1].split("\n\n")[0]
-        for key, _value, _what in rows:
-            assert f"\n    {key}: " in block, (section, key)
-
-
-def test_required_keys_are_labelled_required():
-    text = _render()
-    assert "    agent_type: worker" in text
+def test_required_keys_are_live_and_everything_else_is_a_tiered_hint():
+    text = _render(["kyc_agent"])
     line = next(line for line in text.splitlines() if line.startswith("    agent_type:"))
     assert "# REQUIRED" in line
-    line = next(line for line in text.splitlines() if line.startswith("    agent_name:"))
-    assert "# optional" in line
+    recommended = next(line for line in text.splitlines() if line.startswith("    # agent_version:"))
+    assert "# RECOMMENDED — SDK:" in recommended
+    optional = next(line for line in text.splitlines() if line.startswith("    # agent_name:"))
+    assert "# optional — SDK:" in optional
 
 
-def test_an_example_never_takes_the_name_of_a_project_function(tmp_path):
-    # lookup_customer is the tools example; a project function of that name must not
-    # silently inherit the example values
-    text = _render(names=[], functions={"lookup_customer"})
-    assert "  lookup_customer:" not in text
-    assert "tools: {}" in text
+def test_the_generated_file_offers_only_span_attributes():
+    text = _render(["handle_message", "kyc_agent", "fetch_api", "search_docs", "parse_document"])
+    for key in re.findall(r"^    (?:# )?([a-z_]+):", text, re.MULTILINE):
+        assert any(key in table for table in keys.KEYS.values()), key
+    for removed in keys.REMOVED:
+        assert f" {removed}:" not in text, removed
+
+
+def test_the_generated_file_has_at_most_two_entries_per_section(tmp_path):
+    steps = ["step_a", "step_b", "step_c", "step_d", "step_e"]  # names guess() files under steps:
+    text = _render(steps)
+    assert text.count("    step_type:") == 2
+    for name in steps[2:]:
+        assert f"\n  {name}:" not in text
     target = tmp_path / "gernas.yaml"
     target.write_text(text, encoding="utf-8")
-    assert settings.validate(target) == []
+    assert settings.validate(target, environ={}) == []
 
 
-def test_an_agent_llm_names_an_llms_entry_that_exists(tmp_path):
-    text = _render(names=["chat_llm"])  # a scanned llms entry replaces the gpt-4o example
-    assert "    llm: chat_llm" in text
+def test_the_generated_file_has_no_example_entries():
+    text = _render([])
+    assert "EXAMPLE" not in text
+    assert "use_cases: {}" in text
+
+
+def test_the_generated_file_validates_with_every_hint_uncommented(tmp_path):
+    text = _render(["handle_message", "kyc_agent", "chat_llm", "fetch_api", "search_docs", "parse_document"])
+    uncommented = re.sub(r"^    # ", "    ", text, flags=re.MULTILINE)
     target = tmp_path / "gernas.yaml"
-    target.write_text(text, encoding="utf-8")
-    assert settings.validate(target) == []
-    text = _render(names=[], functions={"gpt-4o"})  # no llms entry at all: no llm: key
-    assert "    llm:" not in text
-
-
-def test_the_generated_file_keeps_the_owner_facts():
-    text = _render()
-    for kept in ("transaction_id", "failed_when", "business_outcome", "tool_type", "dependency"):
-        assert kept in text
+    target.write_text(uncommented, encoding="utf-8")
+    assert settings.validate(target, environ={}) == []

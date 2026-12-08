@@ -2,9 +2,11 @@
 Layer: use-case ID, application, channel, business domain, user/session, request type,
 business outcome).
 
-``outcome_from(result)`` supplies the use-case specific ``business_outcome`` that the
-Blueprint §5 task-success and cost-per-successful-task KPIs depend on — the SDK cannot
-infer it. User and session come from :func:`gernas.request_context`.
+``business_outcome`` — the Blueprint §5 task-success and cost-per-successful-task KPI —
+is always written: ``outcome_from(result)`` when given (``business_outcome:`` in
+gernas.yaml), else read from the result by :func:`gernas.outcome.business_outcome`
+(``failure`` when the call failed, ``abandoned`` when cancelled, else ``success``).
+A request with no session of its own gets the trace id as ``session_id`` / ``task_id``.
 """
 
 from __future__ import annotations
@@ -59,6 +61,16 @@ class UseCaseSpec(Spec):
         transaction_id = value(self.transaction_id)
         channel = value(self.channel)
         token = set_use_case_id(self.use_case_id) if self.use_case_id else None
+        if not any((session_id, task_id, transaction_id)):
+            from gernas.context import baggage_value
+
+            if baggage_value(Ctx.SESSION_ID) is None and baggage_value(Ctx.TASK_ID) is None:
+                # last resort: one session per request is better than no session at all
+                trace_id = getattr(span.get_span_context(), "trace_id", 0)
+                if trace_id:
+                    transaction_id = format(trace_id, "032x")
+                    safe_set(span, Ctx.SESSION_ID, transaction_id)
+                    safe_set(span, Ctx.TASK_ID, transaction_id)
         if not any((session_id, task_id, transaction_id, channel)):
             return (None, token) if token is not None else None
         context = request_context(
@@ -77,10 +89,12 @@ class UseCaseSpec(Spec):
             reset_use_case_id(token)
 
     def success(self, span: Any, call: Call, result: Any) -> None:
-        if self.outcome_from is not None:
-            outcome = resolve(self.outcome_from, call, result)
-            if outcome in OUTCOMES:
-                safe_set(span, Ctx.BUSINESS_OUTCOME, outcome)
+        from gernas import outcome as conventions
+
+        outcome = resolve(self.outcome_from, call, result) if self.outcome_from is not None else None
+        if outcome not in OUTCOMES:
+            outcome = conventions.business_outcome(result, bool(call.state.get("soft_failed")))
+        safe_set(span, Ctx.BUSINESS_OUTCOME, outcome)
 
     def failure(self, span: Any, call: Call, exc: BaseException) -> bool:
         cancelled = error_category(exc) == "cancelled"
@@ -90,7 +104,11 @@ class UseCaseSpec(Spec):
     def finish(self, span: Any, call: Call, exc: BaseException | None) -> None:
         attrs = getattr(span, "attributes", None) or {}
         cfg = get_config()
-        status = "ok" if exc is None else ("cancelled" if error_category(exc) == "cancelled" else "error")
+        status = (
+            call.state.get("execution_status", "ok")
+            if exc is None
+            else ("cancelled" if error_category(exc) == "cancelled" else "error")
+        )
         record(
             Metric.USE_CASE_REQUESTS,
             {

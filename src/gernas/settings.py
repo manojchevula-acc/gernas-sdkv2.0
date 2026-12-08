@@ -16,10 +16,20 @@ Precedence, highest first:
 5. the file's value for those sections;
 6. the SDK's built-in fallback.
 
-Nothing in this module runs code from the file: values are fixed, ``{from_arg: path}``
-or ``{from_result: path}``, and the rule language is a tiny declarative grammar
-(``field`` plus exactly one of ``equals`` / ``not_equals`` / ``in`` / ``present`` /
-``empty`` / ``gte`` / ``lte``). Each section accepts only the keys of its kind.
+Nothing in this module runs code from the file. Every key of a component entry is a
+span attribute of its kind (the vocabulary and its tiers live in :mod:`gernas.keys`);
+a value is fixed, ``${ENV:-default}``, ``$args.<path>`` (an argument), ``$result.<path>``
+(the return value) or ``{from: $result.<path>, map: {...}, default: ...}``. The long
+forms ``{from_arg: path}`` / ``{from_result: path}`` are accepted too.
+
+Keys that are not span attributes (the old rule language ``failed_when`` & co,
+``transaction_id``, ``context_from``, the retrieval ``*_field`` keys, …) are still
+accepted and honoured for one release with a deprecation warning — an error under
+``GERNAS_STRICT=true`` — see :data:`gernas.keys.REMOVED`.
+
+At runtime the file is loaded leniently: an invalid entry (a missing REQUIRED key) is
+dropped on its own and that one function runs untraced; ``gernas check`` and
+``GERNAS_STRICT=true`` stay all-or-nothing.
 """
 
 from __future__ import annotations
@@ -34,6 +44,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from gernas import keys as vocabulary
 from gernas.attributes import OPTIONAL_ATTRIBUTES, REGISTRY, REQUIRED_ATTRIBUTES, Ctx, SpanName
 from gernas.config import GernasConfig, GernasConfigError
 from gernas.declarative import (
@@ -89,7 +100,7 @@ _TOP_LEVEL = {
     *SECTIONS,
 }
 
-#: keys whose value is a reference or a behaviour flag, not a canonical attribute — per kind.
+#: deprecated keys (not span attributes) still accepted per kind — see gernas.keys.REMOVED
 _BEHAVIOUR_BY_KIND: dict[str, set[str]] = {
     "agent": {"llm"},
     "guardrail": {"blocks_run"},
@@ -110,7 +121,10 @@ CONTEXT_KEYS = (
     "department",
 )
 
-#: rule keys: the field plus exactly one condition. ``failed_when`` applies to every kind.
+#: request-context keys that are span attributes (``transaction_id`` is a deprecated alias)
+ATTRIBUTE_CONTEXT_KEYS = tuple(k for k in CONTEXT_KEYS if k != "transaction_id")
+
+#: deprecated rule keys: the field plus exactly one condition. ``failed_when`` applied to every kind.
 _RULE_KEYS = {"failed_when", "outcome", "deny_when", "blocked_when", "stale_when"}
 _RULES_BY_KIND: dict[str, set[str]] = {
     "use_case": {"outcome"},
@@ -158,9 +172,6 @@ _SDK_OWNED = frozenset(
         Ctx.ESTIMATED_COST,
         Ctx.TTFT_MS,
         Ctx.TOKENS_PER_SECOND,
-        Ctx.STOP_REASON,
-        Ctx.ERROR_CATEGORY,
-        Ctx.FALLBACK_USED,
         Ctx.RESULT_COUNT,
         Ctx.EMPTY_RESULT,
         Ctx.REQUEST_SIZE_BYTES,
@@ -169,7 +180,6 @@ _SDK_OWNED = frozenset(
         Ctx.BATCH_SIZE,
         Ctx.APPLICATION_ID,
         Ctx.BUSINESS_DOMAIN,
-        Ctx.EXECUTION_STATUS,
     }
 )
 
@@ -194,15 +204,9 @@ AUTO_HTTP_CLIENTS = ("httpx", "requests")
 _REQUEST_KEYS = {*CONTEXT_KEYS, "request_type"}
 _EVALUATION_KEYS = {"evaluator"}
 
-#: attributes a component must carry for its kind (subset of REQUIRED_ATTRIBUTES).
+#: attributes a component must carry for its kind — the REQUIRED tier of gernas.keys.
 _REQUIRED_BY_KIND: dict[str, tuple[str, ...]] = {
-    "agent": ("agent_type",),
-    "llm": ("provider",),
-    "embedding": ("provider",),
-    "step": ("step_type",),
-    "memory": ("memory_operation",),
-    "guardrail": ("policy_id",),
-    "content_safety": ("safety_category",),
+    kind: vocabulary.required(kind) for kind in vocabulary.KEYS if vocabulary.required(kind)
 }
 
 _SECRET_KEYS = ("api_key", "secret", "password", "token", "connection_string", "private_key")
@@ -250,6 +254,10 @@ class Catalogue:
     names_registry: str = ""
     entrypoints: tuple[str, ...] = ()
     source: str = ""
+    #: entries left out at runtime because they are invalid (lenient load): name -> problems
+    dropped: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: deprecated keys found in the file (they still work for this release)
+    deprecations: tuple[str, ...] = ()
 
     # -- lookups ---------------------------------------------------------
     def get(self, name: str) -> Component | None:
@@ -360,19 +368,28 @@ def kind_attributes(kind: str) -> set[str]:
     return {_short(k) for k in keys - _SDK_OWNED}
 
 
-def allowed_keys(kind: str) -> set[str]:
-    """Every key a config entry of *kind* accepts: attributes, context, behaviour and rules."""
-    if kind == "context":  # binds request context only; no span, so no attributes or rules
-        return set(CONTEXT_KEYS) | {"context_from"}
+def legacy_keys(kind: str) -> set[str]:
+    """Deprecated keys (not span attributes) a *kind* still accepts for one release."""
+    if kind == "context":
+        return {"transaction_id", "context_from"}
     return (
-        kind_attributes(kind)
-        | set(CONTEXT_KEYS)
-        | {"context_from"}
+        {"transaction_id", "context_from", "failed_when"}
         | _BEHAVIOUR_BY_KIND.get(kind, set())
-        | {"failed_when"}
         | _RULES_BY_KIND.get(kind, set())
         | ({"status_field"} if kind == "document" else set())
     )
+
+
+def allowed_keys(kind: str) -> set[str]:
+    """Every span attribute a config entry of *kind* may set (gernas.keys), plus request context."""
+    return set(vocabulary.KEYS.get(kind, {})) | set(ATTRIBUTE_CONTEXT_KEYS)
+
+
+#: short names of attributes only the SDK writes (measured, generated or from application:)
+SDK_OWNED_KEYS = frozenset(
+    {_short_key for _short_key in (k.split(".", 1)[1] for k in _SDK_OWNED)}
+    | {"environment", "cluster", "namespace", "region", "pod", "operation", "sdk_version", "tokenized_user_id"}
+)
 
 
 def _check_rule(name: str, key: str, rule: Any, errors: list[str]) -> None:
@@ -427,17 +444,77 @@ def _check_dynamic(path: str, key: str, value: Any, errors: list[str]) -> None:
 
 
 #: keys whose value must be fixed in the file (the decorator needs them before the call):
-#: every required-by-kind key plus the behaviour flags.
+#: every REQUIRED key (except document_type, which may come from an argument) and the
+#: deprecated behaviour flags.
 _STATIC_ONLY = {"blocks_run", "timeout_s", "llm"}.union(*_REQUIRED_BY_KIND.values())
+_STATIC_ONLY -= vocabulary.REQUIRED_MAY_BE_DYNAMIC
+
+#: ``$args.<path>`` / ``$result.<path>`` short forms of ``{from_arg: …}`` / ``{from_result: …}``
+_SHORT_FORM = re.compile(r"^\$(args|result)(?:\.(.+))?$")
 
 
-def _check_value(path: str, kind: str, key: str, value: Any, llms: set[str], errors: list[str]) -> None:
+def _short_form(value: Any) -> Any:
+    """``$args.x`` / ``$result.x`` / ``{from: $result.x, …}`` (or a list of them) as the long form."""
+    if isinstance(value, str):
+        found = _SHORT_FORM.match(value.strip())
+        if found is None:
+            return value
+        source = FROM_ARG if found.group(1) == "args" else FROM_RESULT
+        path = found.group(2)
+        if path is None:
+            return {source: "."} if source == FROM_RESULT else value
+        return {source: path}
+    if isinstance(value, Mapping) and "from" in value and not any(k in value for k in DYNAMIC_KEYS):
+        source = _short_form(value["from"])
+        if isinstance(source, Mapping):
+            return {**source, **{k: v for k, v in value.items() if k != "from"}}
+        return value
+    if isinstance(value, list) and value:
+        converted = [_short_form(v) for v in value]
+        if all(isinstance(c, Mapping) for c in converted):
+            return converted
+    return value
+
+
+def normalize_entry(entry: Any, errors: list[str], path: str) -> Any:
+    """One entry (or ``defaults.<kind>``) with the short forms expanded.
+
+    ``$args.…`` / ``$result.…`` / ``{from: …}`` become ``{from_arg: …}`` / ``{from_result: …}``;
+    a deprecated rule written with ``result:`` gets ``field:``. Anything else is unchanged.
+    """
+    if not isinstance(entry, Mapping):
+        return entry
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key in _RULE_KEYS and isinstance(value, Mapping) and "result" in value:
+            if "field" in value:
+                errors.append(f"{path}.{key}: write either 'result' or 'field', not both")
+            value = {("field" if k == "result" else k): v for k, v in value.items()}
+        out[key] = _short_form(value)
+    return out
+
+
+def _check_value(
+    path: str,
+    kind: str,
+    key: str,
+    value: Any,
+    llms: set[str],
+    errors: list[str],
+    deprecations: list[str] | None = None,
+) -> None:
     """Check one key of an entry (or of ``defaults.<kind>``) against what *kind* accepts."""
+    if key in SDK_OWNED_KEYS:  # first: token_input is a measurement, not a secret
+        errors.append(f"{path}.{key}: set by the SDK — it cannot be written in the config file")
+        return
     if any(secret in key.lower() for secret in _SECRET_KEYS):
         errors.append(f"{path}.{key}: secrets must not be in the config file — use an environment variable")
         return
     allowed = allowed_keys(kind)
-    if key not in allowed:
+    if key in legacy_keys(kind):
+        if deprecations is not None:
+            deprecations.append(f"{path}.{key}: deprecated — {vocabulary.REMOVED[key]}")
+    elif key not in allowed:
         hint = _suggest(key, allowed)
         elsewhere = sorted(k for k, s in SECTIONS.items() if key in allowed_keys(s))
         where = f" (it belongs under {', '.join(elsewhere)})" if elsewhere and not hint else ""
@@ -484,6 +561,7 @@ def _check_component(
     llms: set[str],
     errors: list[str],
     defaults: Mapping[str, Any] | None = None,
+    deprecations: list[str] | None = None,
 ) -> None:
     path = f"{section}.{name}"
     if entry is None:
@@ -492,7 +570,7 @@ def _check_component(
         errors.append(f"{path}: must be a mapping of attribute names to values")
         return
     for key, value in entry.items():
-        _check_value(path, kind, str(key), value, llms, errors)
+        _check_value(path, kind, str(key), value, llms, errors, deprecations)
     for required in _REQUIRED_BY_KIND.get(kind, ()):
         if required not in entry and required not in (defaults or {}):
             errors.append(f"{path}.{required}: required for a {kind} entry")
@@ -513,8 +591,16 @@ def _check_mapping_section(
     return dict(values)
 
 
-def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = None) -> Catalogue:
-    """Read, resolve and validate *path*; return an immutable :class:`Catalogue`."""
+def load(
+    path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = None, lenient: bool = False
+) -> Catalogue:
+    """Read, resolve and validate *path*; return an immutable :class:`Catalogue`.
+
+    With *lenient* (the runtime start-up), a problem confined to one entry drops that entry
+    (listed in :attr:`Catalogue.dropped`) instead of rejecting the whole file. Deprecated
+    keys are listed in :attr:`Catalogue.deprecations`; under ``GERNAS_STRICT=true`` they
+    are errors.
+    """
     import yaml  # type: ignore[import-untyped]  # runtime dependency, imported lazily
 
     env = os.environ if environ is None else environ
@@ -549,10 +635,14 @@ def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = No
         errors.append(f"schema_version: must be {SCHEMA_VERSION}, got {data.get('schema_version')!r}")
 
     components: dict[str, Component] = {}
+    dropped: dict[str, tuple[str, ...]] = {}
+    deprecations: list[str] = []
     seen_section: dict[str, str] = {}
     llms = {str(k) for k in (data.get("llms") or {})} if isinstance(data.get("llms"), Mapping) else set()
 
     defaults = data.get("defaults")
+    if isinstance(defaults, Mapping):
+        defaults = dict(defaults)
     if defaults is None:
         defaults = {}
     elif not isinstance(defaults, Mapping):
@@ -565,8 +655,10 @@ def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = No
         if not isinstance(values, Mapping):
             errors.append(f"defaults.{kind}: must be a mapping")
             continue
+        values = normalize_entry(values, errors, f"defaults.{kind}")
+        defaults[kind] = values
         for key, value in values.items():
-            _check_value(f"defaults.{kind}", kind, str(key), value, llms, errors)
+            _check_value(f"defaults.{kind}", kind, str(key), value, llms, errors, deprecations)
 
     request = _check_mapping_section(data, "request", _REQUEST_KEYS, errors)
     for key, value in request.items():
@@ -598,7 +690,14 @@ def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = No
                 errors.append(f"{name}: declared in both '{seen_section[name]}' and '{section}'")
                 continue
             seen_section[name] = section
-            _check_component(section, kind, name, entry, llms, errors, defaults.get(kind))
+            entry_errors: list[str] = []
+            entry = normalize_entry(entry, entry_errors, f"{section}.{name}")
+            _check_component(section, kind, name, entry, llms, entry_errors, defaults.get(kind), deprecations)
+            if entry_errors:
+                if lenient:
+                    dropped[name] = tuple(entry_errors)
+                    continue
+                errors.extend(entry_errors)
             values = dict(entry) if isinstance(entry, Mapping) else {}
             components[name] = Component(name=name, kind=kind, values=values)
 
@@ -608,6 +707,8 @@ def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = No
         ((data.get("use_case") or {}).get("entrypoints") or []) if isinstance(data.get("use_case"), Mapping) else []
     )
 
+    if deprecations and env.get("GERNAS_STRICT", "").strip().lower() == "true":
+        errors.extend(deprecations)
     if errors:
         raise SettingsError(errors, source)
 
@@ -625,6 +726,8 @@ def load(path: str | os.PathLike[str], *, environ: Mapping[str, str] | None = No
         names_registry=str(names_registry or ""),
         entrypoints=tuple(str(e) for e in entrypoints),
         source=source,
+        dropped=dropped,
+        deprecations=tuple(deprecations),
     )
 
 
@@ -691,6 +794,7 @@ def configure(
     *,
     service_name: str | None = None,
     patch_clients: bool | None = None,
+    lenient: bool = False,
 ) -> Any:
     """Load the config file (if any), publish the catalogue and start the SDK.
 
@@ -707,7 +811,7 @@ def configure(
     path = config_path or os.environ.get(CONFIG_PATH_ENV) or None
     if path is None:
         return init_gernas(service_name=service_name)
-    catalogue = load(path)
+    catalogue = load(path, lenient=lenient)
     set_catalogue(catalogue)
     cfg = GernasConfig.from_env(service_name=service_name, environ=environment(catalogue))
     handle = init_gernas(cfg)
@@ -800,11 +904,17 @@ def _start_from_file() -> None:
     import logging
 
     log = logging.getLogger("gernas")
+    strict = os.environ.get("GERNAS_STRICT", "").strip().lower() == "true"
     try:
-        catalogue = load(path)
+        catalogue = load(path, lenient=not strict)
         if (catalogue.auto or {}).get("init", True) is False:
             return
-        configure(path)
+        configure(path, lenient=not strict)
+        active = _catalogue if _catalogue is not None else catalogue
+        for name, problems in active.dropped.items():
+            log.error("gernas: %s runs untraced — its entry in %s is invalid: %s", name, path, "; ".join(problems))
+        for message in active.deprecations:
+            log.warning("gernas: %s", message)
         log.info("gernas: started from %s", path)
     except GernasConfigError as exc:
         log.error("gernas: telemetry is off — %s", exc)
@@ -836,6 +946,7 @@ __all__ = [
     "CONFIG_PATH_ENV",
     "CONTEXT_KEYS",
     "DEFAULT_CONFIG_FILE",
+    "ATTRIBUTE_CONTEXT_KEYS",
     "KIND_OPERATION",
     "SCHEMA_VERSION",
     "SECTIONS",
@@ -850,6 +961,8 @@ __all__ = [
     "environment",
     "find_config_path",
     "kind_attributes",
+    "legacy_keys",
+    "normalize_entry",
     "load",
     "set_catalogue",
     "use_catalogue",

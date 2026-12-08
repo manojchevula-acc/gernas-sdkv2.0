@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import re
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -110,6 +111,20 @@ def mark_fallback() -> None:
     record(Metric.FALLBACKS, {Ctx.AGENT_ID: run.agent_id if run else None, Ctx.OPERATION: op})
 
 
+#: ``…/openai/deployments/<name>/chat/completions`` — the Azure OpenAI deployment in a URL
+_DEPLOYMENT_IN_URL = re.compile(r"/deployments/([^/?]+)")
+
+
+def _response_model(span: Any, call: Call, result: Any) -> None:
+    """No ``model`` argument and no entry value: the model the provider reports answered."""
+    if call.state.get("model"):
+        return
+    model = get_field(result, "model", "model_id")
+    if isinstance(model, str) and model:
+        call.state["model"] = model
+        safe_set(span, Ctx.MODEL_ID, model)
+
+
 class _ModelSpec(Spec):
     kind = "CLIENT"
 
@@ -121,11 +136,19 @@ class _ModelSpec(Spec):
         model = model or call.arg("model") or call.arg("model_id")
         return None if model is None else str(model)
 
+    def _deployment(self, call: Call) -> str | None:
+        deployment = self.deployment_id or call.arg("deployment") or call.arg("azure_deployment")
+        if not deployment:
+            url = str(call.arg("url") or call.arg("endpoint") or "")
+            found = _DEPLOYMENT_IN_URL.search(url)
+            deployment = found.group(1) if found else None
+        return None if not deployment else str(deployment)
+
     def start(self, span: Any, call: Call) -> None:
         call.state["model"], call.state["provider"] = self._model(call), self.provider
         safe_set(span, Ctx.PROVIDER, self.provider)
         safe_set(span, Ctx.MODEL_ID, call.state["model"])
-        safe_set(span, Ctx.DEPLOYMENT_ID, self.deployment_id)
+        safe_set(span, Ctx.DEPLOYMENT_ID, self._deployment(call))
         run = current_run()
         if run is not None:
             run.record_step()
@@ -139,7 +162,7 @@ class _ModelSpec(Spec):
                 Ctx.PROVIDER: call.state.get("provider"),
                 Ctx.MODEL_ID: call.state.get("model"),
                 Ctx.OPERATION: self.op,
-                Ctx.EXECUTION_STATUS: "error" if exc else "ok",
+                Ctx.EXECUTION_STATUS: "error" if exc else call.state.get("execution_status", "ok"),
                 Ctx.ERROR_CATEGORY: error_category(exc) if exc else None,
             },
             histogram=Metric.LLM_DURATION,
@@ -170,6 +193,7 @@ class LLMSpec(_ModelSpec):
         safe_set(span, Ctx.PROMPT_VERSION, None if self.prompt_version is None else str(self.prompt_version))
 
     def success(self, span: Any, call: Call, result: Any) -> None:
+        _response_model(span, call, result)
         if self.usage_from is not None:
             usage = resolve(self.usage_from, call, result) or ()
             usage = (tuple(usage) + (None, None, None))[:3]
@@ -302,6 +326,7 @@ class EmbeddingSpec(_ModelSpec):
         safe_set(span, Ctx.BATCH_SIZE, len(texts) if isinstance(texts, (list, tuple)) else int(texts is not None))
 
     def success(self, span: Any, call: Call, result: Any) -> None:
+        _response_model(span, call, result)
         token_input, _, _ = extract_usage(result)
         if token_input is None:
             token_input = _int(get_field(get_field(result, "usage"), "total_tokens"))

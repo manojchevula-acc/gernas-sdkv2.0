@@ -8,22 +8,57 @@ denial is recorded as ``authorization_decision=deny`` and keeps span status OK.
 
 from __future__ import annotations
 
+import contextvars
+import re
 from collections.abc import Callable
 from typing import Any, TypeVar
 
 from gernas._metrics import record
 from gernas.attributes import Ctx, Metric, SpanName
-from gernas.decorators._core import Call, Spec, get_field, resolve, wrap
+from gernas.decorators._core import Call, Spec, resolve, wrap
 from gernas.run_state import current_run, error_category
 from gernas.tracer import safe_set
 from gernas.utils.hashing import payload_size
 
 F = TypeVar("F", bound=Callable[..., Any])
 
+#: the tool span still waiting for its dependency / api_operation: ``(span, state)``.
+#: The patched HTTP clients (gernas.auto) fill both from the first call made inside it.
+_open_tool: contextvars.ContextVar[tuple[Any, dict] | None] = contextvars.ContextVar("gernas_open_tool", default=None)
+
+#: path segments that are ids, not routes — replaced by ``{id}`` to keep api_operation bounded
+_ID_SEGMENT = re.compile(
+    r"^(\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,}|[A-Za-z0-9_-]{24,})$"
+)
+
+
+def templated_path(path: str) -> str:
+    """``/customers/123/orders/9f1c…`` -> ``/customers/{id}/orders/{id}``."""
+    parts = [("{id}" if _ID_SEGMENT.match(p) else p) for p in (path or "/").split("?")[0].split("/")]
+    return "/".join(parts) or "/"
+
+
+def observe_http(method: str, host: str, path: str) -> None:
+    """Called by the patched HTTP clients: name the dependency and operation of the open tool span."""
+    try:
+        slot = _open_tool.get()
+        if slot is None:
+            return
+        span, state = slot
+        if host and "dependency" not in state:
+            state["dependency"] = host
+            safe_set(span, Ctx.DEPENDENCY, host)
+        if method and "api_operation" not in state:
+            state["api_operation"] = f"{method.upper()} {templated_path(path)}"[:128]
+            safe_set(span, Ctx.API_OPERATION, state["api_operation"])
+    except Exception:  # noqa: BLE001 - telemetry must never break the request
+        pass
+
 
 class ToolSpec(Spec):
     op = SpanName.TOOL
     kind = "CLIENT"
+    auth_is_failure = False  # a 401/403 is an authorization deny, not a failure
 
     def __init__(
         self,
@@ -53,19 +88,35 @@ class ToolSpec(Spec):
         safe_set(span, Ctx.TOOL_ID, tool_id)
         safe_set(span, Ctx.TOOL_TYPE, self.tool_type)
         safe_set(span, Ctx.TOOL_VERSION, self.tool_version)
-        safe_set(
-            span,
-            Ctx.API_OPERATION,
-            resolve(self.api_operation, call) if callable(self.api_operation) else self.api_operation,
-        )
+        operation = resolve(self.api_operation, call) if callable(self.api_operation) else self.api_operation
+        safe_set(span, Ctx.API_OPERATION, operation)
+        if operation:
+            call.state["api_operation"] = operation
         safe_set(span, Ctx.DEPENDENCY, self.dependency)
+        if self.dependency:
+            call.state["dependency"] = self.dependency
+
         safe_set(span, Ctx.REQUEST_SIZE_BYTES, payload_size(payload))
         safe_set(span, Ctx.AUTHORIZATION_DECISION, "not_evaluated")
         run = current_run()
         if run is not None:
             run.on_tool_call(tool_id, call.input_fingerprint())
 
+    def activate(self, span: Any, call: Call) -> Any:
+        if "dependency" in call.state and "api_operation" in call.state:
+            return None
+        return _open_tool.set((span, call.state))
+
+    def deactivate(self, call: Call, token: Any) -> None:
+        if token is not None:
+            try:
+                _open_tool.reset(token)
+            except ValueError:  # token from another context (generator finalised elsewhere)
+                _open_tool.set(None)
+
     def success(self, span: Any, call: Call, result: Any) -> None:
+        from gernas import outcome
+
         safe_set(span, Ctx.RESPONSE_SIZE_BYTES, payload_size(result))
         decision = (
             (
@@ -73,7 +124,7 @@ class ToolSpec(Spec):
                 if callable(self.authorization_decision)
                 else self.authorization_decision
             )
-            or get_field(result, "authorization_decision")
+            or outcome.authorization_decision(result)
             or "allow"
         )
         call.state["decision"] = str(decision)

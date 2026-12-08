@@ -581,7 +581,8 @@ def test_a_batch_use_case_does_not_carry_one_items_context_into_the_next(tmp_pat
         sweep()
 
     (tool,) = spans("tool.call")
-    assert Ctx.SESSION_ID not in tool.attributes  # TXN-A did not stick to the rest of the sweep
+    # TXN-A did not stick to the rest of the sweep (the sweep's own session is its trace id)
+    assert tool.attributes.get(Ctx.SESSION_ID) != "TXN-A"
 
 
 def test_an_app_that_already_adds_the_middleware_gets_one_request_span(tmp_path, spans):
