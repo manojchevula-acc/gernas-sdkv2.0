@@ -334,7 +334,7 @@ def test_bedrock_other_operations_are_passed_through(spans):
 
 def test_configure_patches_the_clients_named_in_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(patching, "_patched", set())
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text(
         "schema_version: 1\n"
         "application: {service_name: s, use_case_id: u, application_id: a, business_domain: b, environment: dev}\n"

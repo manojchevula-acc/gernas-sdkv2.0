@@ -1,14 +1,15 @@
-"""``gernas check`` — check the code and ``gernas.yaml`` together.
+"""``gernas check`` — check the code and ``gernas-telemetry.yaml`` together.
 
-1. configuration — the file exists and is valid (every problem at once);
+1. configuration — the file exists and is valid (every problem at once); every
+   MANDATORY · YOU DECLARE / YOU MAP key is set; the first word of each ``$args`` path is
+   a parameter of the decorated function;
 2. imports       — no file that uses gernas would fail to import;
 3. decorators    — every ``@gernas.trace`` name has an entry, every entry is used,
    no removed ``@gernas.trace_*`` decorator, names approved by ``names.registry``;
 4. framework     — the LangGraph / LangChain / Agent Framework adapter is in place and
    every request root (route, queue handler, ``__main__`` call) is traced.
 
-Errors fail the check (exit 1, the CI gate); warnings are advice; notes list the
-RECOMMENDED keys (gernas.keys) an entry leaves to the SDK's weaker fallback.
+Errors fail the check (exit 1, the CI gate); warnings are advice.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import re
 import sys
 from typing import Any
 
-from gernas import keys
+from gernas import declarative, keys
 from gernas.cli.init import EXAMPLE_MARK
 from gernas.cli.project import Project, detect, slug
 from gernas.cli.scan import broken, scan
@@ -35,7 +36,7 @@ def _removed_decorator(site: Any) -> str:
     kind = site.decorator.removeprefix("trace_")
     kind = "context" if kind == "request_context" else kind
     section = _SECTION_OF.get(kind)
-    where = f" and put {site.display_name!r} under `{section}:` in gernas.yaml" if section else ""
+    where = f" and put {site.display_name!r} under `{section}:` in {DEFAULT_CONFIG_FILE}" if section else ""
     return (
         f"{site.where}: @gernas.{site.decorator} was removed — use @gernas.trace{where} "
         f'(or @gernas.trace(kind="{kind}", ...) in code); the function cannot be imported until it is changed'
@@ -49,11 +50,12 @@ def _config_for(source: str, config: str | None) -> str:
     return os.path.join(base, DEFAULT_CONFIG_FILE)
 
 
-_EXAMPLE = re.compile(r"^  (\"?)([^\s\"#][^\"]*?)\1:\s+" + re.escape(EXAMPLE_MARK) + r"\b")
+#: ``# <-- EXAMPLE`` (the starter file) or ``# EXAMPLE`` (files written by older versions)
+_EXAMPLE = re.compile(r"^  (\"?)([^\s\"#][^\"]*?)\1:\s+#\s*(?:<--\s*)?EXAMPLE\b")
 
 
 def _example_names(path: str) -> set[str]:
-    """Entries still marked ``# EXAMPLE`` by ``gernas init``."""
+    """Entries still marked ``# <-- EXAMPLE`` by ``gernas init``."""
     with open(path, encoding="utf-8") as stream:
         return {found.group(2) for line in stream if (found := _EXAMPLE.match(line))}
 
@@ -143,23 +145,42 @@ def placeholder_errors(catalogue: Any, file: str) -> list[str]:
     return found
 
 
-def recommended_notes(catalogue: Any) -> list[str]:
-    """One note per entry that leaves RECOMMENDED keys to the SDK fallback (never an error)."""
-    notes: list[str] = []
+def mandatory_errors(catalogue: Any, file: str) -> list[str]:
+    """One error per MANDATORY · YOU DECLARE / YOU MAP key an entry leaves unset."""
+    errors: list[str] = []
     for name in catalogue.names():
         component = catalogue.get(name)
         values = catalogue.merged(name)
-        missing = [k for k in keys.keys_of(component.kind, keys.RECOMMENDED) if k not in values]
-        if not missing:
-            continue
         section = _SECTION_OF.get(component.kind, component.kind)
-        fallbacks = "; ".join(f"{k} -> SDK: {keys.KEYS[component.kind][k][2]}" for k in missing)
-        notes.append(f"{section}.{name}: RECOMMENDED not set — {fallbacks}")
-    return notes
+        for key in keys.mandatory(component.kind, values):
+            if key in values:
+                continue
+            tier, _example, sdk = keys.KEYS[component.kind][key]
+            how = "set it" if tier == keys.DECLARE else "map it with $args / $result"
+            errors.append(
+                f"{file}: {section}.{name}.{key} is not set — {keys.LABELS[tier]}: {how} (the SDK would record: {sdk})"
+            )
+    return errors
+
+
+def args_errors(site: Any, section: str, name: str, values: dict[str, Any]) -> list[str]:
+    """``$args`` paths whose first word is not a parameter of the decorated function."""
+    if site.varkw:
+        return []  # any name may arrive through **kwargs
+    errors: list[str] = []
+    for key, value in values.items():
+        for path in declarative.arg_paths(value):
+            first = path.split(".")[0]
+            if first not in site.params:
+                errors.append(
+                    f"{site.where}: {section}.{name}.{key}: $args.{path} — {first!r} is not a parameter of "
+                    f"{site.function}({', '.join(site.params)}); the first word of an $args path is a parameter name"
+                )
+    return errors
 
 
 def check(source: str = ".", config: str | None = None, *, include_tests: bool = False) -> dict[str, Any]:
-    """Cross-check the code under *source* with its ``gernas.yaml``."""
+    """Cross-check the code under *source* with its ``gernas-telemetry.yaml``."""
     path = _config_for(source, config)
     if not os.path.isfile(path):
         return {
@@ -190,6 +211,8 @@ def check(source: str = ".", config: str | None = None, *, include_tests: bool =
         warnings += placeholder_errors(catalogue, file)
     else:
         errors += placeholder_errors(catalogue, file)
+    # a MANDATORY key left to the SDK's guess mislabels every span — in every environment
+    errors += mandatory_errors(catalogue, file)
     # a decorator in a file that cannot be imported records nothing — and breaks the service
     errors += [f"{problem} — fix it before running" for problem in broken(source, include_tests=include_tests)]
 
@@ -203,6 +226,8 @@ def check(source: str = ".", config: str | None = None, *, include_tests: bool =
         matched = catalogue.find(*site.candidates)
         if matched is not None:
             used.add(matched)
+            section = _SECTION_OF.get(catalogue.kind_of(matched) or "", "")
+            errors += args_errors(site, section, matched, catalogue.merged(matched))
             continue
         if site.kind:
             continue  # kind= in code: the file is optional for this one
@@ -263,8 +288,8 @@ def check(source: str = ".", config: str | None = None, *, include_tests: bool =
         )
     warnings += framework_todo(project)
 
-    notes = recommended_notes(catalogue)
-    return {"config": path, "errors": errors, "warnings": warnings, "notes": notes, "sites": len(sites)}
+    # "notes" stays in the report so the --json shape does not change
+    return {"config": path, "errors": errors, "warnings": warnings, "notes": [], "sites": len(sites)}
 
 
 def run(source: str = ".", config: str | None = None, *, as_json: bool = False) -> int:
@@ -288,9 +313,9 @@ def run(source: str = ".", config: str | None = None, *, as_json: bool = False) 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="gernas check", description="check the code and gernas.yaml together")
+    ap = argparse.ArgumentParser(prog="gernas check", description=f"check the code and {DEFAULT_CONFIG_FILE} together")
     ap.add_argument("source", nargs="?", default=".", help="project directory or file (default: .)")
-    ap.add_argument("--config", help="gernas.yaml (default: <source>/gernas.yaml)")
+    ap.add_argument("--config", help=f"the config file (default: <source>/{DEFAULT_CONFIG_FILE})")
     ap.add_argument("--json", action="store_true", help="machine-readable report")
     args = ap.parse_args(argv)
     return run(args.source, args.config, as_json=args.json)

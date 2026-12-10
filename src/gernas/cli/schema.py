@@ -1,4 +1,4 @@
-"""``gernas schema`` — write ``gernas.schema.json`` so the editor checks ``gernas.yaml`` as you type."""
+"""``gernas schema`` — write ``gernas.schema.json`` so the editor checks ``gernas-telemetry.yaml`` as you type."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def write(directory: str = ".") -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="gernas schema", description="write the JSON Schema of gernas.yaml")
+    ap = argparse.ArgumentParser(prog="gernas schema", description="write the JSON Schema of gernas-telemetry.yaml")
     ap.add_argument("directory", nargs="?", default=".", help="where to write gernas.schema.json (default: .)")
     ap.add_argument("--stdout", action="store_true", help="print the schema instead of writing the file")
     args = ap.parse_args(argv)
@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     path = write(args.directory)
     print(f"  wrote {path}")
-    print(f"  first line of gernas.yaml: {MODELINE}")
+    print(f"  first line of gernas-telemetry.yaml: {MODELINE}")
     return 0
 
 

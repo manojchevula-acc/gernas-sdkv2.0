@@ -1,4 +1,4 @@
-"""``@gernas.trace`` — the one Gernas decorator. ``gernas.yaml`` (or ``kind=``) decides the kind.
+"""``@gernas.trace`` — the one Gernas decorator. ``gernas-telemetry.yaml`` (or ``kind=``) decides the kind.
 
 The per-kind modules in this package (``agent``, ``tool``, ``llm``, …) are the internal
 implementation behind each kind; they are not a public API.

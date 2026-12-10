@@ -80,14 +80,22 @@ def test_the_template_validates():
 
 def test_the_template_has_every_section():
     blocks = set(re.findall(r"^([a-z_]+):", TEXT, re.MULTILINE))
-    assert not settings._TOP_LEVEL - blocks - {"use_case"}  # use_case: legacy alias of use_cases:
+    # use_case: legacy alias of use_cases:; context: hidden (still loaded, use_cases maps the values)
+    assert not settings._TOP_LEVEL - blocks - {"use_case", "context"}
+
+
+def test_context_is_hidden_from_the_template_and_the_starter():
+    assert "context" not in template_builder.VISIBLE_SECTIONS
+    for text in (TEXT, init.starter_text()):
+        assert not re.search(r"^context:", text, re.MULTILINE)
 
 
 def test_the_template_explains_every_key_with_its_tier():
-    for section, kind in settings.SECTIONS.items():
+    for section in template_builder.VISIBLE_SECTIONS:
+        kind = settings.SECTIONS[section]
         block = TEXT.split(f"\n#  {section.upper()}  →")[1].split(f"\n{section}: {{}}")[0]
         for key, (tier, _example, _sdk) in keys.KEYS[kind].items():
-            label = {keys.REQUIRED: "REQUIRED", keys.RECOMMENDED: "RECOMMENDED", keys.OPTIONAL: "optional"}[tier]
+            label = re.escape(keys.LABELS[tier])
             assert re.search(rf"^#  {re.escape(key)}\s+{label}\s", block, re.MULTILINE), (section, key)
 
 
@@ -103,58 +111,68 @@ def test_the_template_points_at_every_adapter_and_automatic_capture():
         assert needle in TEXT
 
 
-# ── gernas init ──────────────────────────────────────────────────────────────
+# ── gernas init: the starter file ───────────────────────────────────────────
+
+STARTER = init.starter_text()
+#: section of the starter -> its key table kind
+_STARTER_SECTIONS = template_builder.VISIBLE_SECTIONS
+_BLOCKS = {
+    "MANDATORY · YOU DECLARE": (keys.REQUIRED, keys.DECLARE),
+    "MANDATORY · YOU MAP": (keys.MAP,),
+    "MANDATORY · SDK OBSERVES": (keys.OBSERVED,),
+    "optional": (keys.OPTIONAL,),
+}
 
 
-def _render(names: list[str] | None = None) -> str:
-    return init.render(["handle_message"] if names is None else names, "demo", ["azure_openai"])
+def _starter_entries() -> list[tuple[str, str, dict[str, set[str]]]]:
+    """``(section, entry, {block label: keys written under it})`` for every starter entry."""
+    out: list[tuple[str, str, dict[str, set[str]]]] = []
+    section = block = None
+    for line in STARTER.splitlines():
+        if top := re.match(r"^([a-z_]+):\s*$", line):
+            section = top.group(1)
+        elif (entry := re.match(r"^  ([a-z_0-9]+):\s", line)) and section in _STARTER_SECTIONS:
+            out.append((section, entry.group(1), {label: set() for label in _BLOCKS}))
+        elif header := re.match(r"^    # -- (.+?) [-(]", line):
+            block = next(label for label in _BLOCKS if header.group(1).startswith(label))
+        elif (key := re.match(r"^    (?:# )?([a-z_]+): ", line)) and out:
+            out[-1][2][block].add(key.group(1))
+    return out
 
 
-def test_the_generated_file_carries_the_answers():
-    text = _render()
-    assert "${GERNAS_SERVICE_NAME:-demo}" in text
-    assert "  handle_message:" in text
-    assert text.startswith("# yaml-language-server: $schema=./gernas.schema.json")
+def test_init_writes_the_packaged_starter_as_it_is(tmp_path):
+    assert init.main([str(tmp_path)]) == 0
+    assert (tmp_path / settings.DEFAULT_CONFIG_FILE).read_text(encoding="utf-8") == STARTER
+    assert STARTER.startswith("# yaml-language-server: $schema=./gernas.schema.json")
 
 
-def test_required_keys_are_live_and_everything_else_is_a_tiered_hint():
-    text = _render(["kyc_agent"])
-    line = next(line for line in text.splitlines() if line.startswith("    agent_type:"))
-    assert "# REQUIRED" in line
-    recommended = next(line for line in text.splitlines() if line.startswith("    # agent_version:"))
-    assert "# RECOMMENDED — SDK:" in recommended
-    optional = next(line for line in text.splitlines() if line.startswith("    # agent_name:"))
-    assert "# optional — SDK:" in optional
+def test_the_starter_validates():
+    path = Path(settings.__file__).parent / init.STARTER_NAME
+    assert settings.validate(path, environ={}) == []
 
 
-def test_the_generated_file_offers_only_span_attributes():
-    text = _render(["handle_message", "kyc_agent", "fetch_api", "search_docs", "parse_document"])
-    for key in re.findall(r"^    (?:# )?([a-z_]+):", text, re.MULTILINE):
-        assert any(key in table for table in keys.KEYS.values()), key
-    for removed in keys.REMOVED:
-        assert f" {removed}:" not in text, removed
+def test_every_starter_entry_is_an_example():
+    for _section, name, _blocks in _starter_entries():
+        assert re.search(rf"^  {name}:\s+# {re.escape(init.EXAMPLE_MARK)}", STARTER, re.MULTILINE), name
 
 
-def test_the_generated_file_has_at_most_two_entries_per_section(tmp_path):
-    steps = ["step_a", "step_b", "step_c", "step_d", "step_e"]  # names guess() files under steps:
-    text = _render(steps)
-    assert text.count("    step_type:") == 2
-    for name in steps[2:]:
-        assert f"\n  {name}:" not in text
-    target = tmp_path / "gernas.yaml"
-    target.write_text(text, encoding="utf-8")
-    assert settings.validate(target, environ={}) == []
+def test_the_starter_blocks_match_the_key_tiers():
+    entries = _starter_entries()
+    assert {section for section, _n, _b in entries} == set(_STARTER_SECTIONS)
+    for section, name, blocks in entries:
+        kind = settings.SECTIONS[section]
+        for label, tiers in _BLOCKS.items():
+            expected = {k for k, (t, _e, _s) in keys.KEYS[kind].items() if t in tiers}
+            assert blocks[label] == expected, (section, name, label)
 
 
-def test_the_generated_file_has_no_example_entries():
-    text = _render([])
-    assert "EXAMPLE" not in text
-    assert "use_cases: {}" in text
-
-
-def test_the_generated_file_validates_with_every_hint_uncommented(tmp_path):
-    text = _render(["handle_message", "kyc_agent", "chat_llm", "fetch_api", "search_docs", "parse_document"])
-    uncommented = re.sub(r"^    # ", "    ", text, flags=re.MULTILINE)
-    target = tmp_path / "gernas.yaml"
-    target.write_text(uncommented, encoding="utf-8")
-    assert settings.validate(target, environ={}) == []
+def test_the_starter_writes_mandatory_keys_live_and_observed_keys_commented():
+    for line in STARTER.splitlines():
+        if key := re.match(r"^    ([a-z_]+): ", line):
+            assert any(
+                key.group(1) in t and t[key.group(1)][0] in (keys.REQUIRED, *keys.MANDATORY) for t in keys.KEYS.values()
+            ), line
+        elif key := re.match(r"^    # ([a-z_]+): ", line):
+            assert any(
+                key.group(1) in t and t[key.group(1)][0] in (keys.OBSERVED, keys.OPTIONAL) for t in keys.KEYS.values()
+            ), line

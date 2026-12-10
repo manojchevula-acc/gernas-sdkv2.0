@@ -138,7 +138,12 @@ class PlanningSpec(Spec):
             or call.arg("plan_id")
             or f"plan_{uuid.uuid4().hex[:16]}"
         )
+        # the SDK counts the plans of the agent run itself: the n-th plan is attempt n, so a re-plan
+        # needs no argument. An attempt argument (the caller's own count) wins; else 1 outside a run.
+        run = current_run()
+        counted = run.record_plan() if run is not None else None
         attempt = call.arg(self.attempt_arg)
+        attempt = attempt if isinstance(attempt, int) else counted
         call.state["plan_id"] = str(plan_id)
         safe_set(span, Ctx.PLAN_ID, str(plan_id))
         safe_set(span, Ctx.ATTEMPT_NUMBER, attempt if isinstance(attempt, int) else 1)

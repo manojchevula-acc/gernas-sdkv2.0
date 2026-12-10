@@ -16,21 +16,42 @@ from gernas.settings import KIND_OPERATION, SECTIONS
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / ("gernas" + ".template.yaml")
 
+#: the sections the template, the starter and the docs show, in request-flow order. ``context:``
+#: is still loaded (a function that learns request values later) but no longer shown:
+#: use_cases maps every request value, so it is redundant.
+VISIBLE_SECTIONS = (
+    "use_cases",
+    "agents",
+    "planning",
+    "steps",
+    "delegations",
+    "llms",
+    "embeddings",
+    "tools",
+    "retrievers",
+    "memory",
+    "documents",
+    "guardrails",
+    "content_safety",
+    "hitl",
+)
+
 _RULE = "# " + "═" * 79
 _THIN = "# " + "─" * 79
 
 _INTRO = """\
 # ═══════════════════════════════════════════════════════════════════════════════
-#  gernas.yaml — the reference. Every key the SDK accepts, and what it does without it.
+#  gernas-telemetry.yaml — the reference. Every key the SDK accepts, and what it does without it.
 # ═══════════════════════════════════════════════════════════════════════════════
 #
-#  You do not copy this file: run `gernas init` in your project — it writes a gernas.yaml
-#  with one entry per @gernas.trace function, REQUIRED keys filled in, everything else as
-#  commented hints. Come here to look a key up. (Generated from gernas/keys.py — do not edit.)
+#  You do not copy this file: run `gernas init` in your project — it writes a starter
+#  gernas-telemetry.yaml with EXAMPLE entries to rename to your @gernas.trace functions.
+#  Come here to look a key up. (Generated from gernas/keys.py — do not edit.)
 #
-#  WHERE gernas.yaml GOES
+#  WHERE gernas-telemetry.yaml GOES
 #    The root of the project — the folder the process runs from (WORKDIR). The SDK looks
-#    for GERNAS_CONFIG_PATH, then ./gernas.yaml, then gernas.yaml next to the main script.
+#    for GERNAS_CONFIG_PATH, then ./gernas-telemetry.yaml, then gernas-telemetry.yaml next
+#    to the main script.
 #
 #  THE ONE RULE
 #    Your code contains `@gernas.trace` on the functions that matter, and nothing else.
@@ -39,13 +60,21 @@ _INTRO = """\
 #  EVERY KEY IS A SPAN ATTRIBUTE
 #    A key under a section is the span attribute gernas.<key> of that kind — the same name
 #    on the span, in the collector allowlist and in the dashboards. The SDK fills every one
-#    of them by itself; writing the key sets or overrides it. Three tiers:
+#    of them by itself; writing the key sets or overrides it. The tiers:
 #
-#      REQUIRED     the SDK cannot know it. Missing: `gernas check` fails and, at runtime,
+#      MANDATORY · YOU DECLARE (SDK-enforced)
+#                   the SDK cannot know it. Missing: `gernas check` fails and, at runtime,
 #                   that one function runs untraced (one error in the log).
-#      RECOMMENDED  the SDK has a fallback, but it is generic or empty and a dashboard needs
-#                   the real value. Missing: traced with the fallback; `gernas check` notes it.
-#      optional     the SDK fills it reliably. Write it only when the value in the span is wrong.
+#      MANDATORY · YOU DECLARE
+#                   only your team knows it (registered ids, versions). Missing: `gernas check`
+#                   fails; at runtime the span carries the SDK's guess.
+#      MANDATORY · YOU MAP
+#                   in your request or result, but the SDK would only guess it. Map it with
+#                   $args / $result. Missing: `gernas check` fails.
+#      MANDATORY · SDK OBSERVES
+#                   read from the real call (exception, HTTP request, provider response).
+#                   Do not hardcode it: a literal goes wrong silently when the call changes.
+#      optional     only some functions have it, or a missing value is harmless.
 #
 #    Attributes the SDK measures or generates (run ids, step / retry / loop counts, tokens,
 #    cost, TTFT, payload sizes, result counts, delegation path) are never accepted here.
@@ -90,7 +119,7 @@ schema_version: 1                       # REQUIRED. Always 1.
 #  use_case_id       REQUIRED     registered use-case id — the key of every KPI
 #  business_domain   REQUIRED     line of business, e.g. trade_finance
 #  environment       REQUIRED     local | dev | sit | uat | preprod | prod
-#  service_version   RECOMMENDED  SDK: 0.0.0 — set it from CI so releases can be compared
+#  service_version   optional     SDK: 0.0.0 — set it from CI so releases can be compared
 #  A real GERNAS_* environment variable always wins over the value written here.
 application:
   service_name: ${GERNAS_SERVICE_NAME:-my-service}
@@ -182,7 +211,6 @@ names:
 #: one sentence per section: when to add an entry
 _WHEN = {
     "use_cases": "the function where ONE business request starts — a queue handler, an endpoint, a job.",
-    "context": "a function that only LEARNS request values (session, user, channel); no span of its own.",
     "agents": "an agent / orchestrator / worker function you drive yourself (not a graph an adapter wraps).",
     "llms": "a model call made with YOUR OWN HTTP code (SDK clients are traced with no entry).",
     "embeddings": "an embedding call made with your own code.",
@@ -199,25 +227,60 @@ _WHEN = {
 }
 
 _EXAMPLES = {
-    "use_cases": ["handle_message:", "  session_id: $args.message.transactionId"],
-    "context": ["process:", "  user_id: $args.user_id"],
-    "agents": ["lc_compliance:", "  agent_type: worker", "  agent_version: 1.4.0"],
-    "llms": ["reasoning:", "  provider: azure_openai", "  model_id: gpt-4o", "  prompt_template_id: compliance-check"],
-    "embeddings": ["lc_text_embedding:", "  provider: azure_openai", "  model_id: text-embedding-ada-002"],
-    "tools": ["appian_callback_post:", "  tool_type: api", "  dependency: appian"],
-    "retrievers": [
-        "lc_dense_retrieval:",
-        "  index_id: ${AZURE_SEARCH_INDEX:-trade-docs-v4}",
-        "  knowledge_domain: trade-rules",
+    "use_cases": [
+        "handle_message:",
+        "  department: trade-ops",
+        "  session_id: $args.message.transactionId",
+        "  user_id: $args.message.user_oid",
+        "  task_id: $args.message.taskId",
+        "  tenant: $args.message.tenant",
+        "  principal_type: $args.message.principalType",
+        "  business_outcome: $result.outcome",
     ],
-    "memory": ["load_session:", "  memory_operation: read"],
-    "steps": ["validate_application:", "  step_type: validation"],
-    "planning": ["make_plan:", "  plan_id: $args.request_id"],
+    "agents": [
+        "lc_compliance:",
+        "  agent_type: worker",
+        "  agent_id: lc_compliance",
+        "  agent_name: LC Compliance Agent",
+        "  agent_version: ${LC_AGENT_VERSION:-1.4.0}",
+    ],
+    "llms": [
+        "reasoning:",
+        "  provider: azure_openai",
+        "  prompt_template_id: compliance-check",
+        '  prompt_version: "3"',
+    ],
+    "embeddings": ["lc_text_embedding:", "  provider: azure_openai"],
+    "tools": ["appian_callback_post:", "  tool_type: api", "  tool_id: appian_callback_post", "  tool_version: v2"],
+    "retrievers": ["lc_dense_retrieval:", "  knowledge_domain: trade-rules"],
+    "memory": ["load_session:", "  memory_operation: read", "  memory_hit: $result.found"],
+    "steps": [
+        "validate_application:",
+        "  step_type: validation",
+        "  step_id: validate_application",
+        "  attempt_number: $args.attempt",
+        "  plan_id: $args.plan_id",
+    ],
+    "planning": ["make_plan:      # nothing to write: plan_id, attempt_number and plan_step_count are observed"],
     "delegations": ["hand_off_to_kyc:", "  child_agent_id: kyc_worker"],
-    "guardrails": ["pii_screen:", "  policy_id: PDPL-IN-001"],
-    "content_safety": ["output_moderation:", "  safety_category: harmful_content"],
-    "documents": ["parse_document:", "  document_type: $args.kind"],
-    "hitl": ["credit_limit_override:", "  hitl_approver_role: credit_officer"],
+    "guardrails": [
+        "pii_screen:",
+        "  policy_id: PDPL-IN-001",
+        "  policy_decision: $result.decision",
+        "  risk_classification: $result.category",
+    ],
+    "content_safety": [
+        "output_moderation:",
+        "  safety_category: harmful_content",
+        "  content_blocked: $result.flagged",
+    ],
+    "documents": ["parse_document:", "  document_type: $args.kind", "  document_status: $result.status"],
+    "hitl": [
+        "credit_limit_override:",
+        "  hitl_action: credit_limit_override",
+        "  hitl_approver_role: credit_officer",
+        "  hitl_ticket_id: $result.ticket_id",
+    ],
 }
 
 _DEPRECATED = """\
@@ -230,10 +293,10 @@ _DEPRECATED = """\
 # ═══════════════════════════════════════════════════════════════════════════════
 #  WHEN IT IS WRONG
 # ═══════════════════════════════════════════════════════════════════════════════
-#  "… is not in gernas.yaml … it would run untraced"
+#  "… is not in gernas-telemetry.yaml … it would run untraced"
 #      The decorated name and the entry name differ. Use the function name (or Class.method)
 #      or the argument of @gernas.trace("...").
-#  "… runs untraced — its entry in gernas.yaml is invalid"
+#  "… runs untraced — its entry in gernas-telemetry.yaml is invalid"
 #      A REQUIRED key is missing (agent_type, provider, tool_type, step_type, memory_operation,
 #      policy_id, safety_category, document_type). Only that function is affected.
 #  "set by the SDK — it cannot be written in the config file"
@@ -246,7 +309,7 @@ _DEPRECATED = """\
 #      Something an adapter already traces is decorated too. Remove the decorator, or pass
 #      trace_tools=False to the adapter.
 #
-#  gernas check .     this file and the code together — errors, warnings, RECOMMENDED notes
+#  gernas check .     this file and the code together — errors (MANDATORY keys, $args), warnings, notes
 #  gernas schema .    gernas.schema.json: completion and live checks in the editor
 #  gernas docs        how to instrument each framework
 """
@@ -259,14 +322,13 @@ def _section(section: str) -> list[str]:
     out = ["", _THIN, f"#  {title}", _THIN, f"#  ADD AN ENTRY FOR: {_WHEN[section]}", "#"]
     table = keys.KEYS[kind]
     width = max(len(k) for k in table) + 2
-    out.append(f"#  {'key':<{width}} {'tier':<12} when omitted, the SDK records")
-    for tier in keys.TIERS:
+    tiers = [tier for tier in keys.TIERS if any(t == tier for t, _e, _s in table.values())]
+    column = max(len(keys.LABELS[tier]) for tier in tiers) if tiers else 4
+    out.append(f"#  {'key':<{width}} {'tier':<{column}} when omitted, the SDK records")
+    for tier in tiers:
         for key, (key_tier, _example, sdk) in table.items():
             if key_tier == tier:
-                label = {keys.REQUIRED: "REQUIRED", keys.RECOMMENDED: "RECOMMENDED", keys.OPTIONAL: "optional"}[tier]
-                out.append(f"#  {key:<{width}} {label:<12} {sdk}")
-    if kind != "context":
-        out.append("#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)")
+                out.append(f"#  {key:<{width}} {keys.LABELS[tier]:<{column}} {sdk}")
     out += ["#", "#  EXAMPLE:"] + [f"#    {line}" for line in _EXAMPLES[section]]
     out.append(f"{section}: {{}}")
     return out
@@ -282,7 +344,7 @@ def build() -> str:
         "#  COMPONENT SECTIONS — the section a name is listed under decides what the function IS",
         _RULE,
     ]
-    order = ("use_cases", "context", *[s for s in SECTIONS if s not in ("use_cases", "context")])
+    order = VISIBLE_SECTIONS
     for section in order:
         lines += _section(section)
     rows = "\n".join(f"#  {key:<15} {text}" for key, text in keys.REMOVED.items())

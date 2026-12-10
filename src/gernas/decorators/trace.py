@@ -23,7 +23,7 @@ Deprecated keys (``failed_when`` & co, ``transaction_id``, ``context_from``,
 
 Resolution happens on the **first call**, not at decoration time: decorators run at
 import, often before the file is read. When no catalogue is published yet, the first
-call starts the SDK from ``GERNAS_CONFIG_PATH`` or ``./gernas.yaml``
+call starts the SDK from ``GERNAS_CONFIG_PATH`` or ``./gernas-telemetry.yaml``
 (:func:`gernas.settings.auto_configure`). The resolved wrapper is cached.
 
 A name that resolves to no kind — not in the file and no ``kind=`` — produces **no

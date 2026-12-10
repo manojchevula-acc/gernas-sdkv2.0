@@ -1,4 +1,4 @@
-"""Declarative values and rules read from ``gernas.yaml`` — never code.
+"""Declarative values and rules read from ``gernas-telemetry.yaml`` — never code.
 
 Two building blocks used by :mod:`gernas.decorators.trace`:
 
@@ -65,6 +65,13 @@ def dynamic_source(value: Any) -> str | None:
 def dynamic_sources(value: Any) -> set[str]:
     """Every source kind used by a dynamic value (a list may mix none: validated by settings)."""
     return {next(k for k in item if k in DYNAMIC_KEYS) for item in _sources(value)} if is_dynamic(value) else set()
+
+
+def arg_paths(value: Any) -> list[str]:
+    """The ``from_arg`` paths of a dynamic value (every item of a list), else ``[]``."""
+    if not is_dynamic(value):
+        return []
+    return [str(item[FROM_ARG]) for item in _sources(value) if FROM_ARG in item]
 
 
 def only_if_missing(value: Any) -> bool:

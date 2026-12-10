@@ -4,7 +4,7 @@ business outcome).
 
 ``business_outcome`` — the Blueprint §5 task-success and cost-per-successful-task KPI —
 is always written: ``outcome_from(result)`` when given (``business_outcome:`` in
-gernas.yaml), else read from the result by :func:`gernas.outcome.business_outcome`
+gernas-telemetry.yaml), else read from the result by :func:`gernas.outcome.business_outcome`
 (``failure`` when the call failed, ``abandoned`` when cancelled, else ``success``).
 A request with no session of its own gets the trace id as ``session_id`` / ``task_id``.
 """

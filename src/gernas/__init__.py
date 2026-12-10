@@ -8,11 +8,11 @@ custom Python agents::
 
     import gernas
 
-    @gernas.trace                        # gernas.yaml decides the kind:  agents: {run: {agent_type: worker}}
+    @gernas.trace                        # gernas-telemetry.yaml decides the kind:  agents: {run: {agent_type: worker}}
     async def run(question: str) -> str: ...
 
 ``@gernas.trace`` is the only decorator. The section a name appears in under
-``gernas.yaml`` (``agents``, ``tools``, ``llms``, ``use_cases``, …) decides what it records;
+``gernas-telemetry.yaml`` (``agents``, ``tools``, ``llms``, ``use_cases``, …) decides what it records;
 ``@gernas.trace(kind="tool", tool_type="api")`` sets the same in code.
 """
 

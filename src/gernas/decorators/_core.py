@@ -616,7 +616,7 @@ def resolve(value: Any, call: Call, *extra: Any) -> Any:
 class FailurePredicate:
     """Declarative test deciding whether a *returned* result is a failure.
 
-    Supplied through ``failed_when:`` in gernas.yaml (or ``failure_from=``) so a use
+    Supplied through ``failed_when:`` in gernas-telemetry.yaml (or ``failure_from=``) so a use
     case never inspects a result and never calls ``set_termination_reason`` itself.
     """
 

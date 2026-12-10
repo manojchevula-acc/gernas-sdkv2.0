@@ -12,11 +12,11 @@ COMMANDS = ("init", "check", "docs", "schema")
 HELP = (
     "usage: gernas [command]\n\n"
     "  gernas                 open the menu\n"
-    "  gernas init [dir]      write gernas.yaml with defaults (--force overwrites, keeping a backup)\n"
-    "  gernas check [dir]     check the code and gernas.yaml together; exit 1 on errors (CI gate)\n"
+    "  gernas init [dir]      write gernas-telemetry.yaml with defaults (--force overwrites, keeping a backup)\n"
+    "  gernas check [dir]     check the code and gernas-telemetry.yaml together; exit 1 on errors (CI gate)\n"
     "  gernas docs [name]     how to instrument one framework:\n"
     "                         langgraph | langchain | agent_framework | fastapi | servicebus | python\n"
-    "  gernas schema [dir]    write gernas.schema.json: completion and live checks of gernas.yaml in the editor"
+    "  gernas schema [dir]    write gernas.schema.json: completion and live checks of gernas-telemetry.yaml in the editor"
 )
 
 

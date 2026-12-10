@@ -1,13 +1,17 @@
-"""The ``gernas.yaml`` vocabulary — one table, used by the loader, ``gernas init``,
+"""The ``gernas-telemetry.yaml`` vocabulary — one table, used by the loader, ``gernas init``,
 ``gernas check``, ``gernas schema`` and the shipped template.
 
 Every key of a component entry is a **span attribute** of that kind (``gernas.<key>``,
 in ``registry/spans.yaml`` and the collector allowlist). The SDK fills each one itself;
 writing the key in the file sets or overrides it. Each key has one tier:
 
-* ``required``    — the SDK cannot know it; without it the function is not traced
-* ``recommended`` — the SDK's fallback is generic or empty and a dashboard needs it
-* ``optional``    — the SDK fills it reliably; write it only to correct a wrong value
+* ``required``    — MANDATORY and enforced by the SDK: without it the function is not traced
+* ``declare``     — MANDATORY · YOU DECLARE: only the team knows it (registered ids, versions);
+  ``gernas check`` fails when it is missing
+* ``map``         — MANDATORY · YOU MAP: in the request or result, but the SDK would only guess
+  it; map it with ``$args`` / ``$result``. ``gernas check`` fails when it is missing
+* ``observed``    — MANDATORY · SDK OBSERVES: read from the real call; do not hardcode it
+* ``optional``    — only some functions have it, or a missing value is harmless
 
 ``KEYS[kind]`` maps each key to ``(tier, example value, what the SDK records when it is
 omitted)``, in the order ``gernas init`` writes them.
@@ -15,8 +19,18 @@ omitted)``, in the order ``gernas init`` writes them.
 
 from __future__ import annotations
 
-REQUIRED, RECOMMENDED, OPTIONAL = "required", "recommended", "optional"
-TIERS = (REQUIRED, RECOMMENDED, OPTIONAL)
+REQUIRED, DECLARE, MAP, OBSERVED, OPTIONAL = "required", "declare", "map", "observed", "optional"
+TIERS = (REQUIRED, DECLARE, MAP, OBSERVED, OPTIONAL)
+#: the tiers ``gernas check`` fails on when the key is missing (REQUIRED fails at load)
+MANDATORY = (DECLARE, MAP)
+#: how each tier is labelled in the template, the schema and ``gernas-telemetry.yaml``
+LABELS = {
+    REQUIRED: "MANDATORY · YOU DECLARE (SDK-enforced)",
+    DECLARE: "MANDATORY · YOU DECLARE",
+    MAP: "MANDATORY · YOU MAP",
+    OBSERVED: "MANDATORY · SDK OBSERVES",
+    OPTIONAL: "optional",
+}
 
 #: ``execution_status`` / ``error_category`` — accepted on every component entry
 _OUTCOME = {
@@ -32,134 +46,188 @@ _OUTCOME_EXCEPTIONS_ONLY = {
     "execution_status": (OPTIONAL, "error", "error only on an exception (a negative result is normal)"),
     "error_category": (OPTIONAL, "dependency", "from the exception"),
 }
-
-#: request-context keys: bound around the call, carried to every span of the request
-_SESSION = (
-    RECOMMENDED,
-    "$args.message.sessionId",
-    "session / transaction / correlation argument, message id, x-request-id, else the trace id",
-)
-_USER = (RECOMMENDED, "$args.message.user_oid", "user_id / user_oid / oid argument (HMAC-tokenized); else not recorded")
-_CONTEXT = {
-    "task_id": (OPTIONAL, "$args.message.taskId", "task_id argument, else = session_id"),
-    "channel": (OPTIONAL, "appian", "api for HTTP, servicebus for a message, else a channel argument"),
-    "principal_type": (OPTIONAL, "human", "agent under a delegation, human when a user is found, else service"),
-    "tenant": (OPTIONAL, "$args.message.tenant", "tenant / tenant_id argument; else not recorded"),
-    "department": (OPTIONAL, "trade-ops", "not recorded"),
+#: the same two keys as MANDATORY · SDK OBSERVES, for the kinds in the starter file
+_OBSERVED_OUTCOME = {key: (OBSERVED, example, sdk) for key, (_t, example, sdk) in _OUTCOME.items()}
+_OBSERVED_OUTCOME_EXCEPTIONS_ONLY = {
+    key: (OBSERVED, example, sdk) for key, (_t, example, sdk) in _OUTCOME_EXCEPTIONS_ONLY.items()
 }
+
+#: ``(kind, key) -> (other key, value)``: a MANDATORY key ``gernas check`` asks for only when
+#: the entry's other key has that value (a memory hit means nothing on a write)
+MANDATORY_WHEN: dict[tuple[str, str], tuple[str, str]] = {("memory", "memory_hit"): ("memory_operation", "read")}
 
 KEYS: dict[str, dict[str, tuple[str, str, str]]] = {
     "use_case": {
-        "session_id": _SESSION,
-        "user_id": _USER,
-        **_CONTEXT,
+        "department": (DECLARE, "trade-ops", "not recorded"),
+        "session_id": (
+            MAP,
+            "$args.message.sessionId",
+            "a guess from argument names, last resort the trace id (not a session)",
+        ),
+        "user_id": (MAP, "$args.message.user_oid", "a guess: user_id / user_oid / oid argument (HMAC-tokenized)"),
+        "task_id": (MAP, "$args.message.taskId", "a copy of session_id, which is a different thing"),
+        "tenant": (MAP, "$args.message.tenant", "a guess: tenant / tenant_id argument"),
+        "principal_type": (
+            MAP,
+            "$args.message.principalType",
+            "a guess; map it from the caller's identity — never a literal (one entry point serves people AND services)",
+        ),
+        "business_outcome": (
+            MAP,
+            "$result.outcome",
+            "derived from technical success, which is not a business outcome",
+        ),
+        **_OBSERVED_OUTCOME,
+        "channel": (OPTIONAL, "appian", "api for HTTP, servicebus for a message, else a channel argument"),
         "request_type": (
             OPTIONAL,
             "$args.message.process",
             "request_type / process argument, HTTP route, else the entry name",
         ),
         "use_case_id": (OPTIONAL, "UC-OTHER-USE-CASE", "application.use_case_id"),
-        "business_outcome": (
-            OPTIONAL,
-            "$result.outcome",
-            "the result's outcome when it names one, else failure / abandoned / success",
-        ),
-        **_OUTCOME,
     },
-    "context": {
-        "session_id": _SESSION,
-        "user_id": _USER,
-        **_CONTEXT,
+    "context": {  # hidden: still loaded, no longer in the starter or the docs — use_cases maps these
+        "session_id": (OPTIONAL, "$args.message.sessionId", "the value the use case mapped"),
+        "user_id": (OPTIONAL, "$args.user_id", "the value the use case mapped (HMAC-tokenized)"),
+        "task_id": (OPTIONAL, "$args.message.taskId", "the value the use case mapped"),
+        "channel": (OPTIONAL, "appian", "the value the use case found"),
+        "principal_type": (OPTIONAL, "$args.claims.principalType", "the value the use case mapped"),
+        "tenant": (OPTIONAL, "$args.claims.tenant", "the value the use case mapped"),
+        "department": (OPTIONAL, "trade-ops", "the value the use case declared"),
     },
     "agent": {
         "agent_type": (REQUIRED, "worker", "orchestrator | worker | gate | router"),
-        "agent_version": (RECOMMENDED, "1.2.0", "GERNAS_AGENT_VERSION, else service_version"),
-        "agent_id": (OPTIONAL, "<entry name>", "the entry name"),
-        "agent_name": (OPTIONAL, "LC Compliance Agent", "agent_id"),
+        "agent_id": (DECLARE, "<entry name>", "the function name, not the id in the agent registry"),
+        "agent_name": (DECLARE, "LC Compliance Agent", "a repeat of agent_id"),
+        "agent_version": (
+            DECLARE,
+            "${AGENT_VERSION:-1.2.0}",
+            "GERNAS_AGENT_VERSION, else service_version — the app's version, not the agent's",
+        ),
+        **_OBSERVED_OUTCOME,
         "framework": (OPTIONAL, "custom", "the adapter (langgraph, langchain, agent_framework), else custom"),
-        **_OUTCOME,
     },
     "llm": {
         "provider": (REQUIRED, "azure_openai", "azure_openai | openai | anthropic | bedrock | …"),
-        "model_id": (RECOMMENDED, "gpt-4o", "model argument, else the response's model; else not recorded (no cost)"),
-        "prompt_template_id": (RECOMMENDED, "lc-review", "not recorded"),
-        "prompt_version": (RECOMMENDED, '"3"', "not recorded"),
-        "deployment_id": (OPTIONAL, "gpt-4o-prod", "deployment argument or the Azure URL; else not recorded"),
-        "model_version": (OPTIONAL, "2024-08-06", "the response's model"),
+        "prompt_template_id": (DECLARE, "lc-review", "not recorded"),
+        "prompt_version": (DECLARE, '"3"', "not recorded"),
+        "model_id": (OBSERVED, "gpt-4o", "model argument, else the response's model"),
+        "deployment_id": (
+            OBSERVED,
+            "gpt-4o-prod",
+            "deployment argument or the Azure URL — differs per environment, so never a literal",
+        ),
+        "model_version": (OBSERVED, "2024-08-06", "the response's model — the version actually served"),
+        **_OBSERVED_OUTCOME,
         "stop_reason": (OPTIONAL, "stop", "the response's finish_reason"),
-        "fallback_used": (OPTIONAL, "false", "false"),
-        **_OUTCOME,
+        "fallback_used": (OPTIONAL, "false", "false unless you call gernas.mark_fallback()"),
     },
     "embedding": {
         "provider": (REQUIRED, "azure_openai", "azure_openai | openai | …"),
-        "model_id": (RECOMMENDED, "text-embedding-3-large", "model argument, else the response; else not recorded"),
-        "deployment_id": (OPTIONAL, "embed-prod", "deployment argument or the Azure URL; else not recorded"),
-        **_OUTCOME,
+        "model_id": (OBSERVED, "text-embedding-3-large", "model argument, else the response's model"),
+        "deployment_id": (
+            OBSERVED,
+            "embed-prod",
+            "deployment argument or the Azure URL — differs per environment, so never a literal",
+        ),
+        **_OBSERVED_OUTCOME,
     },
     "tool": {
         "tool_type": (REQUIRED, "api", "api | database | messaging | mcp | function"),
-        "dependency": (
-            RECOMMENDED,
-            "core-banking",
-            "host of the HTTP call / Service Bus entity made inside; else not recorded",
-        ),
-        "tool_id": (OPTIONAL, "<entry name>", "the entry name"),
+        "tool_id": (DECLARE, "<entry name>", "the function name, not the id in the tool registry"),
+        "tool_version": (DECLARE, "v2", "not recorded"),
         "api_operation": (
-            OPTIONAL,
+            OBSERVED,
             '"GET /customers/{id}"',
-            "METHOD /path of the HTTP call made inside, ids templated",
+            "METHOD /path of the HTTP call actually made, ids templated; declare it only for a non-HTTP tool",
         ),
-        "tool_version": (OPTIONAL, "v2", "not recorded"),
-        "authorization_decision": (OPTIONAL, "$result.decision", "the result's decision, 401/403 -> deny, else allow"),
-        **_OUTCOME,
+        **_OBSERVED_OUTCOME,
+        "dependency": (OPTIONAL, "core-banking", "host of the HTTP call / Service Bus entity actually used"),
+        "authorization_decision": (
+            OPTIONAL,
+            "$result.decision",
+            "401/403 -> deny, else allow (assumed from success, not an authorization check)",
+        ),
     },
     "retrieval": {
-        "index_id": (RECOMMENDED, "policy-index", "index argument or the search client's index; else not recorded"),
-        "knowledge_domain": (RECOMMENDED, "trade-policy", "not recorded"),
+        "knowledge_domain": (DECLARE, "trade-policy", "not recorded"),
+        "index_id": (
+            OBSERVED,
+            "policy-index",
+            "index argument or the search client's index — the one actually queried",
+        ),
+        "retrieval_strategy": (
+            OBSERVED,
+            "hybrid",
+            "from the Azure AI Search query shape; other vector stores: not recorded, so map it",
+        ),
+        "source_id": (OBSERVED, "$result.hits.0.id", "the top hit's id"),
+        **_OBSERVED_OUTCOME_EXCEPTIONS_ONLY,
         "top_k": (OPTIONAL, "5", "top_k / k / top argument"),
-        "retrieval_strategy": (OPTIONAL, "hybrid", "Azure AI Search query shape; else not recorded"),
         "ranking_score": (OPTIONAL, "$result.hits.0.score", "the top hit's score"),
-        "source_id": (OPTIONAL, "$result.hits.0.id", "the top hit's id"),
         "document_version": (OPTIONAL, "$result.hits.0.version", "the top hit's version"),
         "query_rewritten": (OPTIONAL, "$result.rewritten", "the result's query_rewritten; else not recorded"),
         "authorization_decision": (OPTIONAL, "allow", "the result's authorization_decision; else not recorded"),
-        **_OUTCOME_EXCEPTIONS_ONLY,
     },
     "memory": {
         "memory_operation": (REQUIRED, "read", "read | write"),
-        "memory_hit": (OPTIONAL, "$result.found", "a non-empty result (or its found / hit field)"),
+        "memory_hit": (
+            MAP,
+            "$result.found",
+            "a found / hit field, else 'non-empty result' — a wrapper like {messages: []} counts as a hit (reads)",
+        ),
+        **_OBSERVED_OUTCOME_EXCEPTIONS_ONLY,
         "memory_stale": (OPTIONAL, "$result.stale", "the result's stale field; else not recorded"),
-        **_OUTCOME_EXCEPTIONS_ONLY,
     },
     "step": {
         "step_type": (REQUIRED, "extraction", "a category: extraction | validation | classification | …"),
-        "step_id": (OPTIONAL, "<entry name>", "the entry name"),
-        "attempt_number": (OPTIONAL, "$args.attempt", "attempt argument, else 1"),
-        "plan_id": (OPTIONAL, "$args.plan_id", "plan_id argument, else the run's last plan"),
+        "step_id": (DECLARE, "<entry name>", "the function name, not a stable step id"),
+        "attempt_number": (
+            MAP,
+            "$args.attempt",
+            "1 when there is no attempt argument — a retry would look like a first try",
+        ),
+        "plan_id": (MAP, "$args.plan_id", "the run's LAST plan, which can be the wrong one"),
+        **_OBSERVED_OUTCOME,
         "plan_step_count": (OPTIONAL, "3", "the size of that plan"),
-        **_OUTCOME,
     },
     "planning": {
-        "plan_id": (OPTIONAL, "$args.request_id", "plan_id argument, else generated"),
-        "attempt_number": (OPTIONAL, "$args.attempt", "attempt argument, else 1"),
-        "plan_step_count": (OPTIONAL, "$result.step_count", "length of the returned plan"),
-        **_OUTCOME,
+        "plan_id": (
+            OBSERVED,
+            "$args.request_id",
+            "generated and shared with the run's steps; map it only to match a business id",
+        ),
+        "attempt_number": (
+            OBSERVED,
+            "$args.attempt",
+            "an attempt argument, else the n-th plan of this agent run (1 = first plan, 2+ = re-plan)",
+        ),
+        "plan_step_count": (OBSERVED, "$result.step_count", "the length of the returned plan (a list or its steps)"),
+        **_OBSERVED_OUTCOME,
     },
     "delegation": {
         "child_agent_id": (
-            RECOMMENDED,
+            DECLARE,
             "kyc_worker",
-            "the entry name (the hand-off function, not the receiving agent)",
+            "the hand-off function's name, not the receiving agent; $args.<param> when it routes to several",
         ),
-        **_OUTCOME,
+        **_OBSERVED_OUTCOME,
     },
     "guardrail": {
         "policy_id": (REQUIRED, "PDPL-IN-001", "the registered policy this check enforces"),
-        "policy_decision": (OPTIONAL, "$result.decision", "decision / allowed / blocked in the result, allow if none"),
+        "policy_decision": (
+            MAP,
+            "$result.decision",
+            "ALLOW when the result has no decision — false assurance",
+        ),
+        "risk_classification": (
+            MAP,
+            "$result.category",
+            "the result's category; a literal would label every call, clean ones too",
+        ),
+        **_OBSERVED_OUTCOME_EXCEPTIONS_ONLY,
         "policy_triggered": (OPTIONAL, "pii-v1", "the result's policy_triggered / rule_id; else not recorded"),
-        "risk_classification": (OPTIONAL, "pii", "the result's category; else not recorded"),
-        "risk_level": (OPTIONAL, "high", "the result's risk_level, else high when denied, safe when allowed"),
-        **_OUTCOME_EXCEPTIONS_ONLY,
+        "risk_level": (OPTIONAL, "high", "the result's risk_level, else ASSUMED high when denied, safe when allowed"),
     },
     "content_safety": {
         "safety_category": (
@@ -167,27 +235,39 @@ KEYS: dict[str, dict[str, tuple[str, str, str]]] = {
             "harmful_content",
             "what is checked: harmful_content | pii | prompt_injection | …",
         ),
-        "content_blocked": (OPTIONAL, "$result.flagged", "blocked / flagged / redacted in the result, else false"),
-        "policy_decision": (OPTIONAL, "deny", "deny when blocked, else allow"),
+        "content_blocked": (
+            MAP,
+            "$result.flagged",
+            "a blocked / flagged / redacted field, else NOT blocked — false assurance (Azure returns severities)",
+        ),
+        "policy_decision": (OBSERVED, "deny", "derived: deny when content_blocked, else allow"),
+        **_OBSERVED_OUTCOME_EXCEPTIONS_ONLY,
         "policy_triggered": (OPTIONAL, "content-v1", "the result's policy; else not recorded"),
-        "risk_level": (OPTIONAL, "medium", "the result's risk_level, else high when blocked, safe when not"),
-        **_OUTCOME_EXCEPTIONS_ONLY,
+        "risk_level": (OPTIONAL, "medium", "the result's risk_level, else ASSUMED high when blocked, safe when not"),
     },
     "document": {
-        "document_type": (REQUIRED, "$args.kind", "invoice | bill_of_lading | lc | … (fixed or $args)"),
+        "document_type": (REQUIRED, "invoice", "invoice | bill_of_lading | lc | … (fixed, or $args.<param>)"),
         "document_status": (
-            OPTIONAL,
+            MAP,
             "$result.status",
-            "the result's status, valid/accepted false -> rejected, failed on error, else parsed",
+            "a parsed / rejected / failed status or valid: false, else ASSUMED parsed — a rejection would count as parsed",
         ),
-        "chunk_count": (OPTIONAL, "$result.chunks", "the result's chunk_count / len(chunks); else not recorded"),
-        **_OUTCOME,
+        "chunk_count": (OBSERVED, "$result.chunks", "chunk_count, else the length of chunks; else not recorded"),
+        **_OBSERVED_OUTCOME,
     },
     "hitl": {
-        "hitl_approver_role": (RECOMMENDED, "credit_officer", "not recorded — a role, never a person"),
-        "hitl_action": (OPTIONAL, "<entry name>", "the entry name"),
-        "hitl_ticket_id": (OPTIONAL, "$result.ticket_id", "the result's ticket_id / approval_id / id"),
-        "hitl_outcome": (OPTIONAL, "$result.decision", "gernas.complete_hitl(...) or the result's decision"),
+        "hitl_action": (DECLARE, "<entry name>", "the function name, not the registered action"),
+        "hitl_approver_role": (DECLARE, "credit_officer", "not recorded — a role, never a person"),
+        "hitl_ticket_id": (
+            MAP,
+            "$result.ticket_id",
+            "a guess: ticket_id / approval_id / request_id / id — complete_hitl() must use the same id",
+        ),
+        "hitl_outcome": (
+            OPTIONAL,
+            "$result.decision",
+            "gernas.complete_hitl(...); write it only when this function waits for the decision itself",
+        ),
     },
 }
 
@@ -233,15 +313,38 @@ def required(kind: str) -> tuple[str, ...]:
     return keys_of(kind, REQUIRED)
 
 
+def mandatory(kind: str, values: dict | None = None) -> tuple[str, ...]:
+    """MANDATORY · YOU DECLARE and YOU MAP keys: ``gernas check`` fails when one is missing.
+
+    With the entry's *values*, a key of :data:`MANDATORY_WHEN` is asked for only when its
+    condition holds (``memory_hit`` on a ``read``).
+    """
+    out = []
+    for key, (t, _e, _s) in KEYS.get(kind, {}).items():
+        if t not in MANDATORY:
+            continue
+        condition = MANDATORY_WHEN.get((kind, key))
+        if condition and values is not None and values.get(condition[0]) != condition[1]:
+            continue
+        out.append(key)
+    return tuple(out)
+
+
 __all__ = [
+    "DECLARE",
     "KEYS",
+    "LABELS",
+    "MANDATORY",
+    "MANDATORY_WHEN",
+    "MAP",
+    "OBSERVED",
     "OPTIONAL",
-    "RECOMMENDED",
     "REMOVED",
     "REQUIRED",
     "REQUIRED_MAY_BE_DYNAMIC",
     "TIERS",
     "keys_of",
+    "mandatory",
     "required",
     "tier",
 ]

@@ -1,4 +1,4 @@
-"""Request context the SDK finds by itself at a request root — so ``gernas.yaml`` rarely names it.
+"""Request context the SDK finds by itself at a request root — so ``gernas-telemetry.yaml`` rarely names it.
 
 At a ``use_cases`` / ``context`` entry the SDK looks at the call's arguments (top level,
 then one level into a dict / dataclass / message object) for well-known names:

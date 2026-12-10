@@ -1,4 +1,4 @@
-"""``gernas.settings`` — the component catalogue loaded from ``gernas.yaml``.
+"""``gernas.settings`` — the component catalogue loaded from ``gernas-telemetry.yaml``.
 
 Fixed facts about a component (``agent_type``, ``tool_type``, ``model_id``,
 ``policy_id``, …) belong in a config file; secrets and per-environment values stay
@@ -62,7 +62,7 @@ from gernas.declarative import (
 CONFIG_PATH_ENV = "GERNAS_CONFIG_PATH"
 #: File looked up in the working directory / next to the entry script (built so the
 #: attribute-name lint does not read it as a ``gernas.*`` attribute).
-DEFAULT_CONFIG_FILE = "gernas" + ".yaml"
+DEFAULT_CONFIG_FILE = "gernas" + "-telemetry.yaml"
 
 SCHEMA_VERSION = 1
 
@@ -863,7 +863,7 @@ _auto_lock = threading.Lock()
 
 
 def find_config_path() -> str | None:
-    """``GERNAS_CONFIG_PATH``, else ``gernas.yaml`` in the working directory or next to the entry script."""
+    """``GERNAS_CONFIG_PATH``, else ``gernas-telemetry.yaml`` in the working directory or next to the entry script."""
     explicit = os.environ.get(CONFIG_PATH_ENV)
     if explicit:
         return explicit
@@ -877,7 +877,7 @@ def find_config_path() -> str | None:
 
 
 def auto_configure() -> Catalogue | None:
-    """Start the SDK from ``gernas.yaml`` on first use, once per process; never raises.
+    """Start the SDK from ``gernas-telemetry.yaml`` on first use, once per process; never raises.
 
     Called by ``@gernas.trace`` when no catalogue is published yet. Skipped when
     ``GERNAS_ENABLED=false`` or the file sets ``auto.init: false``. An invalid file is

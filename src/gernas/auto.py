@@ -1,4 +1,4 @@
-"""Automatic context propagation switched on from ``gernas.yaml`` ``auto:`` (default on).
+"""Automatic context propagation switched on from ``gernas-telemetry.yaml`` ``auto:`` (default on).
 
 * ``threads`` — ``ThreadPoolExecutor.submit`` and ``threading.Thread.start`` run the
   work in a copy of the caller's context (what :func:`gernas.wrap_in_context` does by
@@ -239,7 +239,7 @@ def install_asgi_hook() -> bool:
     Installed at ``import gernas`` at no import cost: each framework module is patched now if it
     is already imported, otherwise the moment the application imports it. The middleware is only
     added when the app builds its middleware stack (at startup / first request) **and** the SDK
-    has a ``gernas.yaml`` (started then if needed) with ``auto.asgi`` not false. An app that
+    has a ``gernas-telemetry.yaml`` (started then if needed) with ``auto.asgi`` not false. An app that
     already added ``GernasASGIMiddleware`` (``configure_asgi_app``) is left as it is.
 
     FastAPI (>= 0.133) has its own ``build_middleware_stack`` that does not call Starlette's,

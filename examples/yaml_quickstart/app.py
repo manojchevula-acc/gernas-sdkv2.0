@@ -1,7 +1,7 @@
 """YAML + one decorator: the whole instrumentation of a small agent service.
 
 There is no telemetry code here except ``@gernas.trace``: no init, no request
-context, no thread wrapping, no flush. Everything else is in ``gernas.yaml`` next to
+context, no thread wrapping, no flush. Everything else is in ``gernas-telemetry.yaml`` next to
 this file. Runs offline::
 
     python examples/yaml_quickstart/app.py
@@ -16,7 +16,8 @@ import gernas
 
 @gernas.trace
 def pii_screen(text: str) -> dict:
-    return {"has_pii": "@" in text}
+    has_pii = "@" in text
+    return {"has_pii": has_pii, "category": "pii" if has_pii else "none"}
 
 
 @gernas.trace
@@ -57,6 +58,10 @@ if __name__ == "__main__":
         handle_request(
             {
                 "id": "TXN-1001",
+                "task_id": "TASK-7",
+                "user_oid": "8f0c-user",
+                "tenant": "retail",
+                "principal_type": "human",
                 "channel": "mobile",
                 "type": "product_question",
                 "question": "Which card suits me?",

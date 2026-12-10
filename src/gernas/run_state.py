@@ -52,8 +52,16 @@ class RunState:
     #: the latest plan generated in this run (agent.plan) — later steps belong to it
     plan_id: str | None = None
     plan_step_count: int | None = None
+    #: plans generated so far in this run: the n-th plan is attempt n (2+ = a re-plan)
+    plan_attempts: int = 0
     _calls: Counter = field(default_factory=Counter, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def record_plan(self) -> int:
+        """Count one plan generated in this run; returns its attempt number (1 = first plan)."""
+        with self._lock:
+            self.plan_attempts += 1
+            return self.plan_attempts
 
     def record_step(self) -> None:
         with self._lock:

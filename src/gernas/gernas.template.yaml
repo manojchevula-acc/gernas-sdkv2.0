@@ -1,14 +1,15 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  gernas.yaml — the reference. Every key the SDK accepts, and what it does without it.
+#  gernas-telemetry.yaml — the reference. Every key the SDK accepts, and what it does without it.
 # ═══════════════════════════════════════════════════════════════════════════════
 #
-#  You do not copy this file: run `gernas init` in your project — it writes a gernas.yaml
-#  with one entry per @gernas.trace function, REQUIRED keys filled in, everything else as
-#  commented hints. Come here to look a key up. (Generated from gernas/keys.py — do not edit.)
+#  You do not copy this file: run `gernas init` in your project — it writes a starter
+#  gernas-telemetry.yaml with EXAMPLE entries to rename to your @gernas.trace functions.
+#  Come here to look a key up. (Generated from gernas/keys.py — do not edit.)
 #
-#  WHERE gernas.yaml GOES
+#  WHERE gernas-telemetry.yaml GOES
 #    The root of the project — the folder the process runs from (WORKDIR). The SDK looks
-#    for GERNAS_CONFIG_PATH, then ./gernas.yaml, then gernas.yaml next to the main script.
+#    for GERNAS_CONFIG_PATH, then ./gernas-telemetry.yaml, then gernas-telemetry.yaml next
+#    to the main script.
 #
 #  THE ONE RULE
 #    Your code contains `@gernas.trace` on the functions that matter, and nothing else.
@@ -17,13 +18,21 @@
 #  EVERY KEY IS A SPAN ATTRIBUTE
 #    A key under a section is the span attribute gernas.<key> of that kind — the same name
 #    on the span, in the collector allowlist and in the dashboards. The SDK fills every one
-#    of them by itself; writing the key sets or overrides it. Three tiers:
+#    of them by itself; writing the key sets or overrides it. The tiers:
 #
-#      REQUIRED     the SDK cannot know it. Missing: `gernas check` fails and, at runtime,
+#      MANDATORY · YOU DECLARE (SDK-enforced)
+#                   the SDK cannot know it. Missing: `gernas check` fails and, at runtime,
 #                   that one function runs untraced (one error in the log).
-#      RECOMMENDED  the SDK has a fallback, but it is generic or empty and a dashboard needs
-#                   the real value. Missing: traced with the fallback; `gernas check` notes it.
-#      optional     the SDK fills it reliably. Write it only when the value in the span is wrong.
+#      MANDATORY · YOU DECLARE
+#                   only your team knows it (registered ids, versions). Missing: `gernas check`
+#                   fails; at runtime the span carries the SDK's guess.
+#      MANDATORY · YOU MAP
+#                   in your request or result, but the SDK would only guess it. Map it with
+#                   $args / $result. Missing: `gernas check` fails.
+#      MANDATORY · SDK OBSERVES
+#                   read from the real call (exception, HTTP request, provider response).
+#                   Do not hardcode it: a literal goes wrong silently when the call changes.
+#      optional     only some functions have it, or a missing value is harmless.
 #
 #    Attributes the SDK measures or generates (run ids, step / retry / loop counts, tokens,
 #    cost, TTFT, payload sizes, result counts, delegation path) are never accepted here.
@@ -66,7 +75,7 @@ schema_version: 1                       # REQUIRED. Always 1.
 #  use_case_id       REQUIRED     registered use-case id — the key of every KPI
 #  business_domain   REQUIRED     line of business, e.g. trade_finance
 #  environment       REQUIRED     local | dev | sit | uat | preprod | prod
-#  service_version   RECOMMENDED  SDK: 0.0.0 — set it from CI so releases can be compared
+#  service_version   optional     SDK: 0.0.0 — set it from CI so releases can be compared
 #  A real GERNAS_* environment variable always wins over the value written here.
 application:
   service_name: ${GERNAS_SERVICE_NAME:-my-service}
@@ -163,89 +172,128 @@ names:
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: the function where ONE business request starts — a queue handler, an endpoint, a job.
 #
-#  key                tier         when omitted, the SDK records
-#  session_id         RECOMMENDED  session / transaction / correlation argument, message id, x-request-id, else the trace id
-#  user_id            RECOMMENDED  user_id / user_oid / oid argument (HMAC-tokenized); else not recorded
-#  task_id            optional     task_id argument, else = session_id
-#  channel            optional     api for HTTP, servicebus for a message, else a channel argument
-#  principal_type     optional     agent under a delegation, human when a user is found, else service
-#  tenant             optional     tenant / tenant_id argument; else not recorded
-#  department         optional     not recorded
-#  request_type       optional     request_type / process argument, HTTP route, else the entry name
-#  use_case_id        optional     application.use_case_id
-#  business_outcome   optional     the result's outcome when it names one, else failure / abandoned / success
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                     when omitted, the SDK records
+#  department         MANDATORY · YOU DECLARE  not recorded
+#  session_id         MANDATORY · YOU MAP      a guess from argument names, last resort the trace id (not a session)
+#  user_id            MANDATORY · YOU MAP      a guess: user_id / user_oid / oid argument (HMAC-tokenized)
+#  task_id            MANDATORY · YOU MAP      a copy of session_id, which is a different thing
+#  tenant             MANDATORY · YOU MAP      a guess: tenant / tenant_id argument
+#  principal_type     MANDATORY · YOU MAP      a guess; map it from the caller's identity — never a literal (one entry point serves people AND services)
+#  business_outcome   MANDATORY · YOU MAP      derived from technical success, which is not a business outcome
+#  execution_status   MANDATORY · SDK OBSERVES error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES from the exception or the HTTP status, else internal
+#  channel            optional                 api for HTTP, servicebus for a message, else a channel argument
+#  request_type       optional                 request_type / process argument, HTTP route, else the entry name
+#  use_case_id        optional                 application.use_case_id
 #
 #  EXAMPLE:
 #    handle_message:
+#      department: trade-ops
 #      session_id: $args.message.transactionId
+#      user_id: $args.message.user_oid
+#      task_id: $args.message.taskId
+#      tenant: $args.message.tenant
+#      principal_type: $args.message.principalType
+#      business_outcome: $result.outcome
 use_cases: {}
-
-# ───────────────────────────────────────────────────────────────────────────────
-#  CONTEXT  →  no span — binds request context
-# ───────────────────────────────────────────────────────────────────────────────
-#  ADD AN ENTRY FOR: a function that only LEARNS request values (session, user, channel); no span of its own.
-#
-#  key              tier         when omitted, the SDK records
-#  session_id       RECOMMENDED  session / transaction / correlation argument, message id, x-request-id, else the trace id
-#  user_id          RECOMMENDED  user_id / user_oid / oid argument (HMAC-tokenized); else not recorded
-#  task_id          optional     task_id argument, else = session_id
-#  channel          optional     api for HTTP, servicebus for a message, else a channel argument
-#  principal_type   optional     agent under a delegation, human when a user is found, else service
-#  tenant           optional     tenant / tenant_id argument; else not recorded
-#  department       optional     not recorded
-#
-#  EXAMPLE:
-#    process:
-#      user_id: $args.user_id
-context: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
 #  AGENTS  →  span agent.run
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: an agent / orchestrator / worker function you drive yourself (not a graph an adapter wraps).
 #
-#  key                tier         when omitted, the SDK records
-#  agent_type         REQUIRED     orchestrator | worker | gate | router
-#  agent_version      RECOMMENDED  GERNAS_AGENT_VERSION, else service_version
-#  agent_id           optional     the entry name
-#  agent_name         optional     agent_id
-#  framework          optional     the adapter (langgraph, langchain, agent_framework), else custom
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                                   when omitted, the SDK records
+#  agent_type         MANDATORY · YOU DECLARE (SDK-enforced) orchestrator | worker | gate | router
+#  agent_id           MANDATORY · YOU DECLARE                the function name, not the id in the agent registry
+#  agent_name         MANDATORY · YOU DECLARE                a repeat of agent_id
+#  agent_version      MANDATORY · YOU DECLARE                GERNAS_AGENT_VERSION, else service_version — the app's version, not the agent's
+#  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  framework          optional                               the adapter (langgraph, langchain, agent_framework), else custom
 #
 #  EXAMPLE:
 #    lc_compliance:
 #      agent_type: worker
-#      agent_version: 1.4.0
+#      agent_id: lc_compliance
+#      agent_name: LC Compliance Agent
+#      agent_version: ${LC_AGENT_VERSION:-1.4.0}
 agents: {}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  PLANNING  →  span agent.plan
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD AN ENTRY FOR: the function that produces a plan.
+#
+#  key                tier                     when omitted, the SDK records
+#  plan_id            MANDATORY · SDK OBSERVES generated and shared with the run's steps; map it only to match a business id
+#  attempt_number     MANDATORY · SDK OBSERVES an attempt argument, else the n-th plan of this agent run (1 = first plan, 2+ = re-plan)
+#  plan_step_count    MANDATORY · SDK OBSERVES the length of the returned plan (a list or its steps)
+#  execution_status   MANDATORY · SDK OBSERVES error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES from the exception or the HTTP status, else internal
+#
+#  EXAMPLE:
+#    make_plan:      # nothing to write: plan_id, attempt_number and plan_step_count are observed
+planning: {}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  STEPS  →  span agent.step
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD AN ENTRY FOR: a workflow step you run yourself (not a LangGraph node).
+#
+#  key                tier                                   when omitted, the SDK records
+#  step_type          MANDATORY · YOU DECLARE (SDK-enforced) a category: extraction | validation | classification | …
+#  step_id            MANDATORY · YOU DECLARE                the function name, not a stable step id
+#  attempt_number     MANDATORY · YOU MAP                    1 when there is no attempt argument — a retry would look like a first try
+#  plan_id            MANDATORY · YOU MAP                    the run's LAST plan, which can be the wrong one
+#  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  plan_step_count    optional                               the size of that plan
+#
+#  EXAMPLE:
+#    validate_application:
+#      step_type: validation
+#      step_id: validate_application
+#      attempt_number: $args.attempt
+#      plan_id: $args.plan_id
+steps: {}
+
+# ───────────────────────────────────────────────────────────────────────────────
+#  DELEGATIONS  →  span agent.delegate
+# ───────────────────────────────────────────────────────────────────────────────
+#  ADD AN ENTRY FOR: a hand-off of work to another agent by hand (A2A, sub-agent call).
+#
+#  key                tier                     when omitted, the SDK records
+#  child_agent_id     MANDATORY · YOU DECLARE  the hand-off function's name, not the receiving agent; $args.<param> when it routes to several
+#  execution_status   MANDATORY · SDK OBSERVES error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES from the exception or the HTTP status, else internal
+#
+#  EXAMPLE:
+#    hand_off_to_kyc:
+#      child_agent_id: kyc_worker
+delegations: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
 #  LLMS  →  span llm.call
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a model call made with YOUR OWN HTTP code (SDK clients are traced with no entry).
 #
-#  key                  tier         when omitted, the SDK records
-#  provider             REQUIRED     azure_openai | openai | anthropic | bedrock | …
-#  model_id             RECOMMENDED  model argument, else the response's model; else not recorded (no cost)
-#  prompt_template_id   RECOMMENDED  not recorded
-#  prompt_version       RECOMMENDED  not recorded
-#  deployment_id        optional     deployment argument or the Azure URL; else not recorded
-#  model_version        optional     the response's model
-#  stop_reason          optional     the response's finish_reason
-#  fallback_used        optional     false
-#  execution_status     optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category       optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                  tier                                   when omitted, the SDK records
+#  provider             MANDATORY · YOU DECLARE (SDK-enforced) azure_openai | openai | anthropic | bedrock | …
+#  prompt_template_id   MANDATORY · YOU DECLARE                not recorded
+#  prompt_version       MANDATORY · YOU DECLARE                not recorded
+#  model_id             MANDATORY · SDK OBSERVES               model argument, else the response's model
+#  deployment_id        MANDATORY · SDK OBSERVES               deployment argument or the Azure URL — differs per environment, so never a literal
+#  model_version        MANDATORY · SDK OBSERVES               the response's model — the version actually served
+#  execution_status     MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category       MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  stop_reason          optional                               the response's finish_reason
+#  fallback_used        optional                               false unless you call gernas.mark_fallback()
 #
 #  EXAMPLE:
 #    reasoning:
 #      provider: azure_openai
-#      model_id: gpt-4o
 #      prompt_template_id: compliance-check
+#      prompt_version: "3"
 llms: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -253,18 +301,16 @@ llms: {}
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: an embedding call made with your own code.
 #
-#  key                tier         when omitted, the SDK records
-#  provider           REQUIRED     azure_openai | openai | …
-#  model_id           RECOMMENDED  model argument, else the response; else not recorded
-#  deployment_id      optional     deployment argument or the Azure URL; else not recorded
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                                   when omitted, the SDK records
+#  provider           MANDATORY · YOU DECLARE (SDK-enforced) azure_openai | openai | …
+#  model_id           MANDATORY · SDK OBSERVES               model argument, else the response's model
+#  deployment_id      MANDATORY · SDK OBSERVES               deployment argument or the Azure URL — differs per environment, so never a literal
+#  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #
 #  EXAMPLE:
 #    lc_text_embedding:
 #      provider: azure_openai
-#      model_id: text-embedding-ada-002
 embeddings: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -272,21 +318,21 @@ embeddings: {}
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a call to something outside the process — API, database, blob, queue, MCP tool.
 #
-#  key                      tier         when omitted, the SDK records
-#  tool_type                REQUIRED     api | database | messaging | mcp | function
-#  dependency               RECOMMENDED  host of the HTTP call / Service Bus entity made inside; else not recorded
-#  tool_id                  optional     the entry name
-#  api_operation            optional     METHOD /path of the HTTP call made inside, ids templated
-#  tool_version             optional     not recorded
-#  authorization_decision   optional     the result's decision, 401/403 -> deny, else allow
-#  execution_status         optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category           optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                      tier                                   when omitted, the SDK records
+#  tool_type                MANDATORY · YOU DECLARE (SDK-enforced) api | database | messaging | mcp | function
+#  tool_id                  MANDATORY · YOU DECLARE                the function name, not the id in the tool registry
+#  tool_version             MANDATORY · YOU DECLARE                not recorded
+#  api_operation            MANDATORY · SDK OBSERVES               METHOD /path of the HTTP call actually made, ids templated; declare it only for a non-HTTP tool
+#  execution_status         MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category           MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  dependency               optional                               host of the HTTP call / Service Bus entity actually used
+#  authorization_decision   optional                               401/403 -> deny, else allow (assumed from success, not an authorization check)
 #
 #  EXAMPLE:
 #    appian_callback_post:
 #      tool_type: api
-#      dependency: appian
+#      tool_id: appian_callback_post
+#      tool_version: v2
 tools: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -294,23 +340,21 @@ tools: {}
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: your own search / vector-query function.
 #
-#  key                      tier         when omitted, the SDK records
-#  index_id                 RECOMMENDED  index argument or the search client's index; else not recorded
-#  knowledge_domain         RECOMMENDED  not recorded
-#  top_k                    optional     top_k / k / top argument
-#  retrieval_strategy       optional     Azure AI Search query shape; else not recorded
-#  ranking_score            optional     the top hit's score
-#  source_id                optional     the top hit's id
-#  document_version         optional     the top hit's version
-#  query_rewritten          optional     the result's query_rewritten; else not recorded
-#  authorization_decision   optional     the result's authorization_decision; else not recorded
-#  execution_status         optional     error only on an exception (a negative result is normal)
-#  error_category           optional     from the exception
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                      tier                     when omitted, the SDK records
+#  knowledge_domain         MANDATORY · YOU DECLARE  not recorded
+#  index_id                 MANDATORY · SDK OBSERVES index argument or the search client's index — the one actually queried
+#  retrieval_strategy       MANDATORY · SDK OBSERVES from the Azure AI Search query shape; other vector stores: not recorded, so map it
+#  source_id                MANDATORY · SDK OBSERVES the top hit's id
+#  execution_status         MANDATORY · SDK OBSERVES error only on an exception (a negative result is normal)
+#  error_category           MANDATORY · SDK OBSERVES from the exception
+#  top_k                    optional                 top_k / k / top argument
+#  ranking_score            optional                 the top hit's score
+#  document_version         optional                 the top hit's version
+#  query_rewritten          optional                 the result's query_rewritten; else not recorded
+#  authorization_decision   optional                 the result's authorization_decision; else not recorded
 #
 #  EXAMPLE:
 #    lc_dense_retrieval:
-#      index_id: ${AZURE_SEARCH_INDEX:-trade-docs-v4}
 #      knowledge_domain: trade-rules
 retrievers: {}
 
@@ -319,91 +363,56 @@ retrievers: {}
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a read or write of agent memory.
 #
-#  key                tier         when omitted, the SDK records
-#  memory_operation   REQUIRED     read | write
-#  memory_hit         optional     a non-empty result (or its found / hit field)
-#  memory_stale       optional     the result's stale field; else not recorded
-#  execution_status   optional     error only on an exception (a negative result is normal)
-#  error_category     optional     from the exception
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                                   when omitted, the SDK records
+#  memory_operation   MANDATORY · YOU DECLARE (SDK-enforced) read | write
+#  memory_hit         MANDATORY · YOU MAP                    a found / hit field, else 'non-empty result' — a wrapper like {messages: []} counts as a hit (reads)
+#  execution_status   MANDATORY · SDK OBSERVES               error only on an exception (a negative result is normal)
+#  error_category     MANDATORY · SDK OBSERVES               from the exception
+#  memory_stale       optional                               the result's stale field; else not recorded
 #
 #  EXAMPLE:
 #    load_session:
 #      memory_operation: read
+#      memory_hit: $result.found
 memory: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
-#  STEPS  →  span agent.step
+#  DOCUMENTS  →  span document.process
 # ───────────────────────────────────────────────────────────────────────────────
-#  ADD AN ENTRY FOR: a workflow step you run yourself (not a LangGraph node).
+#  ADD AN ENTRY FOR: the function that processes ONE received document.
 #
-#  key                tier         when omitted, the SDK records
-#  step_type          REQUIRED     a category: extraction | validation | classification | …
-#  step_id            optional     the entry name
-#  attempt_number     optional     attempt argument, else 1
-#  plan_id            optional     plan_id argument, else the run's last plan
-#  plan_step_count    optional     the size of that plan
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                                   when omitted, the SDK records
+#  document_type      MANDATORY · YOU DECLARE (SDK-enforced) invoice | bill_of_lading | lc | … (fixed, or $args.<param>)
+#  document_status    MANDATORY · YOU MAP                    a parsed / rejected / failed status or valid: false, else ASSUMED parsed — a rejection would count as parsed
+#  chunk_count        MANDATORY · SDK OBSERVES               chunk_count, else the length of chunks; else not recorded
+#  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
+#  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #
 #  EXAMPLE:
-#    validate_application:
-#      step_type: validation
-steps: {}
-
-# ───────────────────────────────────────────────────────────────────────────────
-#  PLANNING  →  span agent.plan
-# ───────────────────────────────────────────────────────────────────────────────
-#  ADD AN ENTRY FOR: the function that produces a plan.
-#
-#  key                tier         when omitted, the SDK records
-#  plan_id            optional     plan_id argument, else generated
-#  attempt_number     optional     attempt argument, else 1
-#  plan_step_count    optional     length of the returned plan
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
-#
-#  EXAMPLE:
-#    make_plan:
-#      plan_id: $args.request_id
-planning: {}
-
-# ───────────────────────────────────────────────────────────────────────────────
-#  DELEGATIONS  →  span agent.delegate
-# ───────────────────────────────────────────────────────────────────────────────
-#  ADD AN ENTRY FOR: a hand-off of work to another agent by hand (A2A, sub-agent call).
-#
-#  key                tier         when omitted, the SDK records
-#  child_agent_id     RECOMMENDED  the entry name (the hand-off function, not the receiving agent)
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
-#
-#  EXAMPLE:
-#    hand_off_to_kyc:
-#      child_agent_id: kyc_worker
-delegations: {}
+#    parse_document:
+#      document_type: $args.kind
+#      document_status: $result.status
+documents: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
 #  GUARDRAILS  →  span guardrail.check
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a policy / authorisation check — a deny is a decision, not an error.
 #
-#  key                   tier         when omitted, the SDK records
-#  policy_id             REQUIRED     the registered policy this check enforces
-#  policy_decision       optional     decision / allowed / blocked in the result, allow if none
-#  policy_triggered      optional     the result's policy_triggered / rule_id; else not recorded
-#  risk_classification   optional     the result's category; else not recorded
-#  risk_level            optional     the result's risk_level, else high when denied, safe when allowed
-#  execution_status      optional     error only on an exception (a negative result is normal)
-#  error_category        optional     from the exception
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                   tier                                   when omitted, the SDK records
+#  policy_id             MANDATORY · YOU DECLARE (SDK-enforced) the registered policy this check enforces
+#  policy_decision       MANDATORY · YOU MAP                    ALLOW when the result has no decision — false assurance
+#  risk_classification   MANDATORY · YOU MAP                    the result's category; a literal would label every call, clean ones too
+#  execution_status      MANDATORY · SDK OBSERVES               error only on an exception (a negative result is normal)
+#  error_category        MANDATORY · SDK OBSERVES               from the exception
+#  policy_triggered      optional                               the result's policy_triggered / rule_id; else not recorded
+#  risk_level            optional                               the result's risk_level, else ASSUMED high when denied, safe when allowed
 #
 #  EXAMPLE:
 #    pii_screen:
 #      policy_id: PDPL-IN-001
+#      policy_decision: $result.decision
+#      risk_classification: $result.category
 guardrails: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -411,54 +420,37 @@ guardrails: {}
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a moderation / safety filter — a block is a decision, not an error.
 #
-#  key                tier         when omitted, the SDK records
-#  safety_category    REQUIRED     what is checked: harmful_content | pii | prompt_injection | …
-#  content_blocked    optional     blocked / flagged / redacted in the result, else false
-#  policy_decision    optional     deny when blocked, else allow
-#  policy_triggered   optional     the result's policy; else not recorded
-#  risk_level         optional     the result's risk_level, else high when blocked, safe when not
-#  execution_status   optional     error only on an exception (a negative result is normal)
-#  error_category     optional     from the exception
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                tier                                   when omitted, the SDK records
+#  safety_category    MANDATORY · YOU DECLARE (SDK-enforced) what is checked: harmful_content | pii | prompt_injection | …
+#  content_blocked    MANDATORY · YOU MAP                    a blocked / flagged / redacted field, else NOT blocked — false assurance (Azure returns severities)
+#  policy_decision    MANDATORY · SDK OBSERVES               derived: deny when content_blocked, else allow
+#  execution_status   MANDATORY · SDK OBSERVES               error only on an exception (a negative result is normal)
+#  error_category     MANDATORY · SDK OBSERVES               from the exception
+#  policy_triggered   optional                               the result's policy; else not recorded
+#  risk_level         optional                               the result's risk_level, else ASSUMED high when blocked, safe when not
 #
 #  EXAMPLE:
 #    output_moderation:
 #      safety_category: harmful_content
+#      content_blocked: $result.flagged
 content_safety: {}
-
-# ───────────────────────────────────────────────────────────────────────────────
-#  DOCUMENTS  →  span document.process
-# ───────────────────────────────────────────────────────────────────────────────
-#  ADD AN ENTRY FOR: the function that processes ONE received document.
-#
-#  key                tier         when omitted, the SDK records
-#  document_type      REQUIRED     invoice | bill_of_lading | lc | … (fixed or $args)
-#  document_status    optional     the result's status, valid/accepted false -> rejected, failed on error, else parsed
-#  chunk_count        optional     the result's chunk_count / len(chunks); else not recorded
-#  execution_status   optional     error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
-#  error_category     optional     from the exception or the HTTP status, else internal
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
-#
-#  EXAMPLE:
-#    parse_document:
-#      document_type: $args.kind
-documents: {}
 
 # ───────────────────────────────────────────────────────────────────────────────
 #  HITL  →  span hitl.approval
 # ───────────────────────────────────────────────────────────────────────────────
 #  ADD AN ENTRY FOR: a request that waits for a human decision (gernas.complete_hitl closes it).
 #
-#  key                  tier         when omitted, the SDK records
-#  hitl_approver_role   RECOMMENDED  not recorded — a role, never a person
-#  hitl_action          optional     the entry name
-#  hitl_ticket_id       optional     the result's ticket_id / approval_id / id
-#  hitl_outcome         optional     gernas.complete_hitl(...) or the result's decision
-#  (session_id, task_id, channel, user_id, principal_type, tenant, department are accepted too)
+#  key                  tier                    when omitted, the SDK records
+#  hitl_action          MANDATORY · YOU DECLARE the function name, not the registered action
+#  hitl_approver_role   MANDATORY · YOU DECLARE not recorded — a role, never a person
+#  hitl_ticket_id       MANDATORY · YOU MAP     a guess: ticket_id / approval_id / request_id / id — complete_hitl() must use the same id
+#  hitl_outcome         optional                gernas.complete_hitl(...); write it only when this function waits for the decision itself
 #
 #  EXAMPLE:
 #    credit_limit_override:
+#      hitl_action: credit_limit_override
 #      hitl_approver_role: credit_officer
+#      hitl_ticket_id: $result.ticket_id
 hitl: {}
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -485,10 +477,10 @@ hitl: {}
 # ═══════════════════════════════════════════════════════════════════════════════
 #  WHEN IT IS WRONG
 # ═══════════════════════════════════════════════════════════════════════════════
-#  "… is not in gernas.yaml … it would run untraced"
+#  "… is not in gernas-telemetry.yaml … it would run untraced"
 #      The decorated name and the entry name differ. Use the function name (or Class.method)
 #      or the argument of @gernas.trace("...").
-#  "… runs untraced — its entry in gernas.yaml is invalid"
+#  "… runs untraced — its entry in gernas-telemetry.yaml is invalid"
 #      A REQUIRED key is missing (agent_type, provider, tool_type, step_type, memory_operation,
 #      policy_id, safety_category, document_type). Only that function is affected.
 #  "set by the SDK — it cannot be written in the config file"
@@ -501,6 +493,6 @@ hitl: {}
 #      Something an adapter already traces is decorated too. Remove the decorator, or pass
 #      trace_tools=False to the adapter.
 #
-#  gernas check .     this file and the code together — errors, warnings, RECOMMENDED notes
+#  gernas check .     this file and the code together — errors (MANDATORY keys, $args), warnings, notes
 #  gernas schema .    gernas.schema.json: completion and live checks in the editor
 #  gernas docs        how to instrument each framework

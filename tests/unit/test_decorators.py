@@ -147,6 +147,24 @@ def test_planning(spans):
     conformant(spans())
 
 
+def test_a_replan_is_counted_without_an_attempt_argument(spans):
+    @gernas.trace(kind="planning")
+    def plan(goal):
+        return ["a", "b"]
+
+    @gernas.trace("planner", kind="agent", agent_type="planner")
+    def run():
+        plan("g")
+        return plan("g again")  # the first plan failed: re-plan
+
+    run()
+    run()  # a new agent run starts again at 1
+    attempts = [attrs(s)[Ctx.ATTEMPT_NUMBER] for s in spans(SpanName.PLANNING)]
+    assert attempts == [1, 2, 1, 2]
+    ids = [attrs(s)[Ctx.PLAN_ID] for s in spans(SpanName.PLANNING)]
+    assert len(set(ids)) == 4  # every plan gets its own id
+
+
 def test_retrieval_resolves_index_id_from_call(spans):
     @gernas.trace(kind="retrieval", index_id=lambda query, top_k, index_name: index_name, strategy="vector")
     def retrieve(query, top_k, index_name):

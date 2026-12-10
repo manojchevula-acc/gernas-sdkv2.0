@@ -1,4 +1,4 @@
-"""What a returned value means — read by the SDK itself, so ``gernas.yaml`` never needs a rule.
+"""What a returned value means — read by the SDK itself, so ``gernas-telemetry.yaml`` never needs a rule.
 
 Every function here duck-types the result (dict keys or object attributes, one level
 deep) against well-known conventions and **never raises**: an unrecognised result means
@@ -11,7 +11,7 @@ deep) against well-known conventions and **never raises**: an unrecognised resul
 * :func:`authorization_decision` — ``allow | deny`` of a tool / knowledge access
 * :func:`memory_stale`, :func:`query_rewritten`, :func:`chunk_count` — result fields
 
-Any of these is overridden per entry by writing the attribute in ``gernas.yaml``.
+Any of these is overridden per entry by writing the attribute in ``gernas-telemetry.yaml``.
 """
 
 from __future__ import annotations

@@ -16,7 +16,8 @@ MENU = """\
 0.     Quit
 """
 
-TRACED = "import gernas\n\n@gernas.trace\ndef handle_message(m):\n    pass\n"
+#: the starter's EXAMPLE use case, so the file Initialise writes passes as it is
+TRACED = "import gernas\n\n@gernas.trace\ndef handle_request(message):\n    pass\n"
 
 
 def _answers(monkeypatch, *answers: str) -> None:
@@ -62,20 +63,20 @@ def test_initialise_creates_the_file_and_ticks_the_step(tmp_path, monkeypatch, c
     monkeypatch.chdir(tmp_path)
     _answers(monkeypatch, "1", "0")
     assert menu.main() == 0
-    assert settings.validate(tmp_path / "gernas.yaml", environ={}) == []
+    assert settings.validate(tmp_path / "gernas-telemetry.yaml", environ={}) == []
     assert "1. [x] Initialise" in capsys.readouterr().out.split("created")[-1]
 
 
 def test_initialise_asks_before_overwriting(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "gernas.yaml").write_text("mine\n", encoding="utf-8")
+    (tmp_path / "gernas-telemetry.yaml").write_text("mine\n", encoding="utf-8")
     _answers(monkeypatch, "1", "", "0")  # Enter = no
     assert menu.main() == 0
-    assert (tmp_path / "gernas.yaml").read_text(encoding="utf-8") == "mine\n"
+    assert (tmp_path / "gernas-telemetry.yaml").read_text(encoding="utf-8") == "mine\n"
     _answers(monkeypatch, "1", "y", "0")
     assert menu.main() == 0
-    assert (tmp_path / "gernas.yaml").read_text(encoding="utf-8") != "mine\n"
-    assert list(tmp_path.glob("gernas.yaml.bak-*"))
+    assert (tmp_path / "gernas-telemetry.yaml").read_text(encoding="utf-8") != "mine\n"
+    assert list(tmp_path.glob("gernas-telemetry.yaml.bak-*"))
 
 
 def test_check_my_setup_reports_and_ticks_only_on_pass(tmp_path, monkeypatch, capsys):
@@ -115,10 +116,10 @@ def test_documentation_preselects_the_framework_in_the_code(tmp_path, monkeypatc
 @pytest.mark.parametrize("key", docs.ORDER)
 def test_every_guide_has_the_five_parts_and_a_valid_yaml(key, tmp_path):
     text = docs.render(key)
-    for part in ("1. Import", "2. What to use", "3. Where it goes", "4. Example", "5. gernas.yaml"):
+    for part in ("1. Import", "2. What to use", "3. Where it goes", "4. Example", "5. gernas-telemetry.yaml"):
         assert part in text
     assert "@gernas.trace" in text
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text(docs.yaml_for(key), encoding="utf-8")
     assert settings.validate(path, environ={}) == []
 

@@ -4,7 +4,7 @@ This page is for a **use case owner** who wants telemetry (traces, metrics, KPIs
 service. You do **not** need to know OpenTelemetry. You write **one file** and add **one
 decorator**. The SDK does everything else.
 
-> **Rule:** the only telemetry in your project is `gernas.yaml` + `@gernas.trace` lines.
+> **Rule:** the only telemetry in your project is `gernas-telemetry.yaml` + `@gernas.trace` lines.
 > No `init()`, no `flush()`, no `request_context(...)`, no other decorator, no lambdas,
 > no HTTP hooks, no middleware lines. If you think you need code, there is a YAML key for it
 > (see the full guide).
@@ -28,21 +28,22 @@ pip install gernas-telemetry          # or, inside this repo: pip install -e <pa
 
 Add `gernas-telemetry` to your project's `requirements.txt`.
 
-### 2. Create `gernas.yaml`
+### 2. Create `gernas-telemetry.yaml`
 
 ```powershell
 cd <your-project>
 gernas                                # menu: 1 Initialise · 2 Check my setup · 3 Documentation
-gernas init .                         # or without the menu: writes ./gernas.yaml with defaults
+gernas init .                         # or without the menu: writes ./gernas-telemetry.yaml with defaults
 ```
 
-Put `gernas.yaml` in the **root of your project** — the folder your app runs from
+Put `gernas-telemetry.yaml` in the **root of your project** — the folder your app runs from
 (`WORKDIR` in the Dockerfile). The SDK looks for it in the working directory, then next to
 your main script, or wherever `GERNAS_CONFIG_PATH` points.
 
-> The file has one entry per decorated function: REQUIRED keys filled in, every other key a
-> commented hint (RECOMMENDED first) saying what the SDK records without it. Look up any key
-> in the template. For your framework's adapter and a working example: menu **3**, or
+> The file is the starter with EXAMPLE entries (`# <-- EXAMPLE`): rename each to one of your
+> decorated functions (init lists them) and delete the rest. Each key is labelled MANDATORY ·
+> YOU DECLARE, MANDATORY · YOU MAP, MANDATORY · SDK OBSERVES (commented on purpose) or
+> optional. Look up any key in the template. For your framework's adapter and a working example: menu **3**, or
 > `gernas docs <framework>`.
 
 ### 3. Fill in `application:` — mandatory
@@ -66,7 +67,7 @@ per-environment values without changing the file.
 
 Walk through one request in your code and decorate the functions that answer *who did what*:
 
-| The function… | Section in gernas.yaml |
+| The function… | Section in gernas-telemetry.yaml |
 |---|---|
 | receives the request (Service Bus handler, HTTP endpoint, job) | `use_cases:` |
 | runs an agent / LLM worker / orchestrator | `agents:` |
@@ -74,7 +75,8 @@ Walk through one request in your code and decorate the functions that answer *wh
 | searches an index (Azure AI Search, vector DB) | `retrievers:` |
 | calls an LLM with **your own** HTTP code | `llms:` |
 | calls an LLM with the **OpenAI / Azure OpenAI SDK** | nothing — automatic |
-| only knows request values (channel, user) | `context:` |
+| makes a plan / runs one step of it / hands off to another agent | `planning:` / `steps:` / `delegations:` |
+| creates embeddings / reads or writes agent memory | `embeddings:` / `memory:` |
 | checks a policy / moderates / parses a document / asks a human | `guardrails:` / `content_safety:` / `documents:` / `hitl:` |
 
 ```python
@@ -97,24 +99,36 @@ async def submit(request: SubmitRequest):
 
 Do not decorate small helpers or loops — tens of spans per request, not thousands.
 
-### 5. Describe each decorated function in `gernas.yaml`
+### 5. Describe each decorated function in `gernas-telemetry.yaml`
 
 Every key of an entry is a span attribute. The SDK fills each one by itself; you write the
-REQUIRED keys and correct only what it cannot know. Example for the functions above:
+MANDATORY · YOU DECLARE keys, maps the MANDATORY · YOU MAP keys to the real request / result,
+and leaves MANDATORY · SDK OBSERVES keys commented. Example for the functions above:
 
 ```yaml
 use_cases:
-  handle_message:                                           # session = message.transactionId,
-    request_type: $args.message.request_data.requested_process  # trace continued, outcome: by the SDK
+  handle_message:
+    department: trade-ops                                   # MANDATORY · YOU DECLARE
+    session_id: $args.message.transactionId                 # MANDATORY · YOU MAP
+    user_id: $args.message.user_oid                         # MANDATORY · YOU MAP
+    task_id: $args.message.taskId                           # MANDATORY · YOU MAP
+    tenant: $args.message.tenant                            # MANDATORY · YOU MAP
+    principal_type: $args.message.principalType             # MANDATORY · YOU MAP
+    business_outcome: $result.outcome                       # MANDATORY · YOU MAP
+    request_type: $args.message.request_data.requested_process  # optional
 
 agents:
   lc_compliance:
-    agent_type: worker                                      # REQUIRED; agent_run_status: false = error
+    agent_type: worker                                      # MANDATORY · YOU DECLARE; agent_run_status: false = error
+    agent_id: lc_compliance                                 # MANDATORY · YOU DECLARE
+    agent_name: LC Compliance Agent                         # MANDATORY · YOU DECLARE
+    agent_version: ${LC_AGENT_VERSION:-1.4.0}               # MANDATORY · YOU DECLARE
 
 tools:
   appian_callback_post:
-    tool_type: api                                          # REQUIRED; status_code >= 500 = error
-    dependency: appian                                      # RECOMMENDED
+    tool_type: api                                          # MANDATORY · YOU DECLARE; status_code >= 500 = error
+    tool_id: appian_callback_post                           # MANDATORY · YOU DECLARE
+    tool_version: v2                                        # MANDATORY · YOU DECLARE
 ```
 
 Values are **fixed**, **`${ENV:-default}`**, **`$args.<path>`** (read from the call's arguments),
@@ -133,7 +147,7 @@ jobs to turn runtime warnings into failures.
 
 ### 7. Run and look
 
-Run your app as usual. On the first traced call the SDK finds `gernas.yaml`, starts itself,
+Run your app as usual. On the first traced call the SDK finds `gernas-telemetry.yaml`, starts itself,
 adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 
 | Where | Set (environment variables) |
@@ -148,13 +162,14 @@ adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 
 ## Checklist before you ship
 
-- [ ] `gernas.yaml` is in the project root and is copied into the image.
+- [ ] `gernas-telemetry.yaml` is in the project root and is copied into the image.
 - [ ] `application:` has your registered `use_case_id`, `application_id`, `business_domain`.
 - [ ] Every request entry point is under `use_cases:`; its spans carry your business id as `session_id` (else write `session_id: $args.…`).
-- [ ] Every entry has its REQUIRED keys (`gernas check` fails otherwise) and no `TODO` is left.
-- [ ] The RECOMMENDED keys `gernas check` lists as NOTE are filled where the dashboards need them (`dependency`, `model_id`, `index_id`, `agent_version` …).
+- [ ] Every entry has its MANDATORY · YOU DECLARE and YOU MAP keys (`gernas check` fails otherwise) and no `TODO` is left.
+- [ ] Every `$args` path starts with a parameter name of its function (`gernas check` fails otherwise).
+- [ ] No MANDATORY · SDK OBSERVES key is hardcoded (`model_id`, `deployment_id`, `api_operation`, `index_id` …).
 - [ ] No deprecated key is left (`failed_when`, `transaction_id`, `context_from` … — `gernas check` warns).
-- [ ] No secrets in `gernas.yaml` (the loader refuses them anyway).
+- [ ] No secrets in `gernas-telemetry.yaml` (the loader refuses them anyway).
 - [ ] No telemetry code besides `@gernas.trace` (no other decorator, no `request_context`, `wrap_in_context`, `configure_asgi_app`, event hooks).
 - [ ] `gernas check .` passes and runs in CI.
 - [ ] Helm sets `GERNAS_ENABLED`, `GERNAS_EXPORTER`, `GERNAS_OTLP_*`, `GERNAS_USER_TOKEN_KEY`.
@@ -180,11 +195,11 @@ adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 
 | You see | Do |
 |---|---|
-| `… not in the config file … runs untraced` | add the name to `gernas.yaml` (`gernas check .` lists them) |
-| every function warns, no spans | the SDK did not find `gernas.yaml` — run from its folder or set `GERNAS_CONFIG_PATH` |
+| `… not in the config file … runs untraced` | add the name to `gernas-telemetry.yaml` (`gernas check .` lists them) |
+| every function warns, no spans | the SDK did not find `gernas-telemetry.yaml` — run from its folder or set `GERNAS_CONFIG_PATH` |
 | `telemetry is off — Invalid Gernas config …` | `gernas check .` lists every problem in the file |
 | a value is missing on a span | add the key to the entry (the template lists every key) |
 
 More: section 19 (Troubleshooting) of `docs/gernas-sdk-guide.html`.
 
-A real project done this way: `lc-workability/gernas.yaml`.
+A real project done this way: `lc-workability/gernas-telemetry.yaml`.

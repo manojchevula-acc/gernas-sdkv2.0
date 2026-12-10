@@ -1,4 +1,4 @@
-"""``@gernas.trace`` + gernas.yaml as the whole instrumentation: values from arguments and
+"""``@gernas.trace`` + gernas-telemetry.yaml as the whole instrumentation: values from arguments and
 results, rules, request context (sticky inside a use case), incoming trace headers,
 ``Class.method`` names, and the automatic thread / HTTP propagation."""
 
@@ -19,7 +19,7 @@ from conftest import run_python
 
 
 def load(tmp_path, text: str):
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text("schema_version: 1\n" + textwrap.dedent(text), encoding="utf-8")
     return settings.load(path)
 
@@ -414,7 +414,7 @@ def test_the_requests_patch_leaves_an_explicitly_propagated_request_alone():
 
 
 def test_required_keys_must_be_fixed_values(tmp_path):
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text(
         "schema_version: 1\n"
         "agents:\n  a1: {agent_type: {from_arg: t}}\n"
@@ -607,7 +607,7 @@ def test_an_app_that_already_adds_the_middleware_gets_one_request_span(tmp_path,
 
 
 def test_invalid_values_are_reported_per_kind(tmp_path):
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text(
         "schema_version: 1\n"
         "tools:\n"
@@ -628,7 +628,7 @@ def test_invalid_values_are_reported_per_kind(tmp_path):
 
 def test_the_sdk_starts_itself_from_gernas_yaml_and_flushes_at_exit(tmp_path):
     out = tmp_path / "telemetry.jsonl"
-    config = tmp_path / "gernas.yaml"
+    config = tmp_path / "gernas-telemetry.yaml"
     config.write_text(
         textwrap.dedent(
             f"""
@@ -657,7 +657,7 @@ def test_the_sdk_starts_itself_from_gernas_yaml_and_flushes_at_exit(tmp_path):
 
 
 def test_gernas_enabled_false_keeps_the_sdk_off(tmp_path):
-    config = tmp_path / "gernas.yaml"
+    config = tmp_path / "gernas-telemetry.yaml"
     config.write_text("schema_version: 1\ntools:\n  fetch: {tool_type: api}\n", encoding="utf-8")
     code = (
         "import gernas\nfrom gernas.tracer import get_handle\n"

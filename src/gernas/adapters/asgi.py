@@ -165,7 +165,7 @@ def configure_asgi_app(app: Any, *, enabled: bool | None = None, config_path: st
     Enabled apps must also provide the mandatory ``GERNAS_*`` identity/exporter
     configuration; invalid configuration fails during app setup.
 
-    ``config_path`` (or ``GERNAS_CONFIG_PATH``) points at the app's ``gernas.yaml``: it
+    ``config_path`` (or ``GERNAS_CONFIG_PATH``) points at the app's ``gernas-telemetry.yaml``: it
     is loaded at startup so ``@gernas.trace`` can resolve a function's kind. When the
     file is absent the app still starts, exactly as before.
     """

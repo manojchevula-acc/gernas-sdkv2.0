@@ -38,6 +38,8 @@ class TraceSite:
     explicit_name: str | None  # ``@gernas.trace("name")``
     kind: str | None  # ``@gernas.trace(kind="tool")``
     decorator: str  # ``trace``, or a removed per-kind form (``trace_agent`` …) that `config check` reports
+    params: tuple[str, ...] = ()  # parameter names, for the first word of a ``$args`` path
+    varkw: bool = False  # ``**kwargs``: any ``$args`` name may arrive through it
 
     @property
     def candidates(self) -> tuple[str, ...]:
@@ -94,7 +96,12 @@ def _sites(tree: ast.Module, path: str) -> Iterator[TraceSite]:
                             if kw.arg == "kind" and isinstance(kw.value, ast.Constant):
                                 kind = str(kw.value.value)
                     qualified = f"{owner}.{node.name}" if owner else node.name
-                    yield TraceSite(path, node.lineno, node.name, qualified, explicit, kind, name)
+                    a = node.args
+                    params = tuple(p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs))
+                    params += (a.vararg.arg,) if a.vararg else ()
+                    yield TraceSite(
+                        path, node.lineno, node.name, qualified, explicit, kind, name, params, a.kwarg is not None
+                    )
                 yield from visit(node.body, owner)
 
     yield from visit(tree.body, None)

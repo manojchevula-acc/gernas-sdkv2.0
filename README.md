@@ -1,7 +1,7 @@
 # Gernas SDK — GERNAS Agent Telemetry SDK (`gernas-telemetry`)
 
 One telemetry model for Microsoft Agent Framework, LangChain, LangGraph and plain Python
-agents, built on OpenTelemetry. A use case writes **one `gernas.yaml`** and puts
+agents, built on OpenTelemetry. A use case writes **one `gernas-telemetry.yaml`** and puts
 **`@gernas.trace`** on the functions that matter — there is no other telemetry code.
 
 One command to remember: **`gernas`**. It opens a three-item menu — Initialise, Check my
@@ -77,17 +77,17 @@ Expected:
 Select an option:
 ```
 
-- **1 Initialise** writes `gernas.yaml` (step 2).
-- **2 Check my setup** checks the code and `gernas.yaml` together (step 6).
+- **1 Initialise** writes `gernas-telemetry.yaml` (step 2).
+- **2 Check my setup** checks the code and `gernas-telemetry.yaml` together (step 6).
 - **3 Documentation** asks for your framework — LangGraph, LangChain, Microsoft Agent
   Framework, FastAPI, Azure Service Bus worker or plain Python — and prints the imports,
-  where each call goes, a small working example and the `gernas.yaml` it needs.
+  where each call goes, a small working example and the `gernas-telemetry.yaml` it needs.
 
 A step is ticked `[x]` once it is done. Each choice is also a command, which is what scripts
 and pipelines should use:
 
 ```powershell
-gernas init .          # 1 — write gernas.yaml
+gernas init .          # 1 — write gernas-telemetry.yaml
 gernas check .         # 2 — exit 1 on errors (the CI gate)
 gernas docs langgraph  # 3 — langgraph | langchain | agent_framework | fastapi | servicebus | python
 ```
@@ -96,28 +96,36 @@ If the output is redirected (CI, a pipe), `gernas` prints this list instead of t
 
 ---
 
-## Step 2 — create `gernas.yaml`
+## Step 2 — create `gernas-telemetry.yaml`
 
 Choose **1** in the menu (or run `gernas init .`). There are no questions:
 
 ```text
-  created .\gernas.yaml (and gernas.schema.json for editor completion)
+  created .\gernas-telemetry.yaml (and gernas.schema.json for editor completion)
   next: fill in application: (ask the platform team for the registered ids) and every TODO,
         then run Check my setup (gernas check .)
 ```
 
-The file holds the identity block, the laptop exporter (`logs/telemetry.jsonl`), the model
-SDKs found in your code, and **one entry per `@gernas.trace` function**, filed under the
-section its name suggests. In each entry the **REQUIRED** keys are filled in; every other key
-is a commented hint, **RECOMMENDED** first, saying what the SDK records when you leave it
-out. Every key is a span attribute: the SDK fills it by itself, and you uncomment a key only
-when the SDK cannot know the value or gets it wrong. An existing `gernas.yaml` is never
+The file is the starter shipped with the package: the identity block, the laptop exporter
+(`logs/telemetry.jsonl`), and **EXAMPLE entries** (`# <-- EXAMPLE`) for every section. Rename
+each to one of your `@gernas.trace` functions (init lists them), delete the rest, and copy a
+block per extra function. Every key is a span attribute, labelled with one of four blocks:
+
+| block | meaning | `gernas check` |
+|---|---|---|
+| **MANDATORY · YOU DECLARE** | only your team knows it (registered ids, versions) — set it | error when missing |
+| **MANDATORY · YOU MAP** | in your request or result, but the SDK would only guess it — `$args` / `$result` | error when missing |
+| **MANDATORY · SDK OBSERVES** | read from the real call — commented on purpose, do not hardcode | — |
+| optional | not in the Blueprint envelope | — |
+
+`gernas check` also fails when the first word of an `$args` path is not a parameter of the
+decorated function. An existing `gernas-telemetry.yaml` is never
 overwritten without asking (`--force` on the command line); the old file is kept as
-`gernas.yaml.bak-<time>`. Every key is documented in `gernas.template.yaml` in the package.
+`gernas-telemetry.yaml.bak-<time>`. Every key is documented in `gernas.template.yaml` in the package.
 
 ## Step 3 — fill in `application:`
 
-Open `gernas.yaml` and set the five ids. They are stamped on every span and metric.
+Open `gernas-telemetry.yaml` and set the five ids. They are stamped on every span and metric.
 
 ```yaml
 application:
@@ -152,7 +160,7 @@ class ComplianceAgent:
 
 Rules:
 
-- The name in `gernas.yaml` must match **either** the function name (`ComplianceAgent.run`)
+- The name in `gernas-telemetry.yaml` must match **either** the function name (`ComplianceAgent.run`)
   **or** the argument you passed to `@gernas.trace("…")`.
 - Put the decorator **under** a FastAPI route decorator, never above it.
 - Decorate entry points, agents and external calls — not small helpers or loop bodies.
@@ -170,16 +178,27 @@ The section decides the span. Add an entry under the matching section:
 
 ```yaml
 use_cases:
-  handle_message: {}                  # session, caller's trace, outcome: found by the SDK
+  handle_message:
+    department: trade-ops                          # MANDATORY · YOU DECLARE
+    session_id: $args.message.transactionId        # MANDATORY · YOU MAP (first word = a parameter name)
+    user_id: $args.message.user_oid                # MANDATORY · YOU MAP
+    task_id: $args.message.taskId                  # MANDATORY · YOU MAP
+    tenant: $args.message.tenant                   # MANDATORY · YOU MAP
+    principal_type: $args.message.principalType    # MANDATORY · YOU MAP
+    business_outcome: $result.outcome              # MANDATORY · YOU MAP
 
 agents:
   lc_compliance:
-    agent_type: worker                # REQUIRED — a returned agent_run_status: false is an error
+    agent_type: worker                             # MANDATORY · YOU DECLARE — agent_run_status: false is an error
+    agent_id: lc_compliance                        # MANDATORY · YOU DECLARE
+    agent_name: LC Compliance Agent                # MANDATORY · YOU DECLARE
+    agent_version: ${LC_AGENT_VERSION:-1.4.0}      # MANDATORY · YOU DECLARE — from CI
 
 tools:
   appian_callback_post:
-    tool_type: api                    # REQUIRED — a returned status_code >= 500 is an error
-    dependency: appian                # RECOMMENDED — a friendly name for the dependency map
+    tool_type: api                                 # MANDATORY · YOU DECLARE — status_code >= 500 is an error
+    tool_id: appian_callback_post                  # MANDATORY · YOU DECLARE
+    tool_version: v2                               # MANDATORY · YOU DECLARE
 ```
 
 There are no rules to write: the SDK reads failures, outcomes and decisions from what the
@@ -204,7 +223,7 @@ gernas check .
 Expected when everything matches:
 
 ```text
-RESULT: PASS (1 decorated function(s), 0 error(s), 0 warning(s); .\gernas.yaml)
+RESULT: PASS (1 decorated function(s), 0 error(s), 0 warning(s); .\gernas-telemetry.yaml)
 ```
 
 It checks, together: the file is valid; no file that uses `gernas` would fail to import;
@@ -214,7 +233,7 @@ root (route, queue handler, the function `__main__` calls) is traced. A name tha
 decorated but missing from the file is an **error** and exits 1:
 
 ```text
-  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced; add it under its section (use_cases:, agents:, tools: …)
+  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas-telemetry.yaml (did you mean 'lc_compliance'?) — it would run untraced; add it under its section (use_cases:, agents:, tools: …)
 ```
 
 Put this command in CI. Set `GERNAS_STRICT=true` in test jobs to turn runtime warnings into
@@ -298,8 +317,8 @@ HMAC-tokenized; free text is PII-scrubbed; the Collector enforces the same rules
 
 | You see | Cause | Fix |
 |---|---|---|
-| `… is not in gernas.yaml … it would run untraced` | decorated name and entry name differ | rename the entry, or add it under its section |
-| every function warns, no spans | the SDK did not find the file | run from the folder holding `gernas.yaml`, or set `GERNAS_CONFIG_PATH` |
+| `… is not in gernas-telemetry.yaml … it would run untraced` | decorated name and entry name differ | rename the entry, or add it under its section |
+| every function warns, no spans | the SDK did not find the file | run from the folder holding `gernas-telemetry.yaml`, or set `GERNAS_CONFIG_PATH` |
 | `telemetry is off — Invalid Gernas config` | the file is invalid | `gernas check .` lists every problem |
 | `declared but never used` | an entry has no matching `@gernas.trace` | delete the entry or decorate the function |
 | a span is missing a value | that key is not in the entry | add it (every key is listed in `gernas.template.yaml`) |

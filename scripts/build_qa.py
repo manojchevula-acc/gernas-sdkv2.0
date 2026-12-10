@@ -103,7 +103,7 @@ def overhead_table() -> str:
 
 def kinds_table() -> str:
     rows = [[c(sec + ":"), c(settings.KIND_OPERATION.get(kind, "no span")), e(g._KIND_HELP.get(kind, ""))] for sec, kind in settings.SECTIONS.items()]
-    return table(["Section in gernas.yaml", "Span", "What it is"], rows, "small")
+    return table(["Section in gernas-telemetry.yaml", "Span", "What it is"], rows, "small")
 
 
 # ── the question model ───────────────────────────────────────────────────────
@@ -168,7 +168,7 @@ A1 = Aspect("a1", "A. Why and what", "A1. The problem and the value", "Why the b
     Q("What do we get from it, in one sentence?",
       "One standard, privacy-safe record of every AI request, so we can measure cost, quality, reliability and risk for every use case in the same way.",
       "<p>It is built on OpenTelemetry (the industry standard), so the data is not locked to one vendor.</p>",
-      flow("<b>Use case</b><br><small>gernas.yaml +<br>@gernas.trace</small>", "<b>gernas-sdk</b><br><small>records, redacts</small>", "<b>Collector</b><br><small>cleans again</small>", "<b>ADX + Opik</b><br><small>KPIs, dashboards</small>")),
+      flow("<b>Use case</b><br><small>gernas-telemetry.yaml +<br>@gernas.trace</small>", "<b>gernas-sdk</b><br><small>records, redacts</small>", "<b>Collector</b><br><small>cleans again</small>", "<b>ADX + Opik</b><br><small>KPIs, dashboards</small>")),
     Q("Which questions can leadership answer that they cannot answer today?",
       "Success rate, cost and speed per use case and per agent; where failures come from; how often humans step in; how often policies block.",
       "<p>All of these come from the same fields on every use case, so they can be compared side by side.</p>",
@@ -229,7 +229,7 @@ A2 = Aspect("a2", "A. Why and what", "A2. What it is", "The parts, the standard,
     Q("What is the current version?",
       f"SDK {e(__version__)}, registry {e(REGISTRY_VERSION)}.",
       "<p>The SDK version, the registry version (field names) and the YAML <code>schema_version</code> are versioned separately, so a new field does not force an SDK upgrade on every team.</p>",
-      code(f"gernas.sdk_version   = {__version__}     (resource attribute on every span)\nregistry version     = {REGISTRY_VERSION}\ngernas.yaml          = schema_version: 1", "text"),
+      code(f"gernas.sdk_version   = {__version__}     (resource attribute on every span)\nregistry version     = {REGISTRY_VERSION}\ngernas-telemetry.yaml          = schema_version: 1", "text"),
       where=c("src/gernas/_version.py") + ", " + c("registry/")),
 ])
 
@@ -259,13 +259,13 @@ A3 = Aspect("a3", "A. Why and what", "A3. Build vs buy", "Why not just use an ex
 
 B1 = Aspect("b1", "B. Coverage", "B1. What the decorator covers", "What <code>@gernas.trace</code> does.", [
     Q("What does <code>@gernas.trace</code> actually do to a function?",
-      "It records one span around the call: start, duration, status and the facts from <code>gernas.yaml</code>. The function itself is not changed.",
-      "<p>On each call it: looks the function up in <code>gernas.yaml</code> by name, binds request values (transaction id, channel, user token), opens the span, runs your function, applies rules to the result (failed? denied?), and closes the span &mdash; also on exceptions. Return values and exceptions are passed through unchanged.</p>",
+      "It records one span around the call: start, duration, status and the facts from <code>gernas-telemetry.yaml</code>. The function itself is not changed.",
+      "<p>On each call it: looks the function up in <code>gernas-telemetry.yaml</code> by name, binds request values (transaction id, channel, user token), opens the span, runs your function, applies rules to the result (failed? denied?), and closes the span &mdash; also on exceptions. Return values and exceptions are passed through unchanged.</p>",
       code('class ComplianceAgent:\n    @gernas.trace("lc_compliance")\n    def run(self, conversation_id, event, res_trade_rule, key, field_id): ...')
       + see("agent.run  agent_id=lc_compliance  agent_type=worker  step_count=2  termination_reason=completed"),
       where=c("src/gernas/decorators/trace.py") + ", " + c("src/gernas/decorators/_core.py")),
     Q("Which kinds of work can it describe?",
-      f"{len(settings.SECTIONS)} kinds &mdash; one per section of <code>gernas.yaml</code>.",
+      f"{len(settings.SECTIONS)} kinds &mdash; one per section of <code>gernas-telemetry.yaml</code>.",
       "<p>The section a function name is in decides what it is.</p>",
       kinds_table(), where=c("src/gernas/settings.py")),
     Q("Why one decorator instead of fifteen?",
@@ -278,9 +278,9 @@ B1 = Aspect("b1", "B. Coverage", "B1. What the decorator covers", "What <code>@g
       "<p>One span engine handles normal functions, <code>async</code> functions, generators and async generators; the span ends when the generator finishes or is closed. Streaming LLM responses are traced too.</p>",
       code('@router.post("/lc/check")\n@gernas.trace\nasync def submit_lc_check(request): ...'),
       where=c("src/gernas/decorators/_core.py")),
-    Q("What if a function is decorated but missing from gernas.yaml?",
+    Q("What if a function is decorated but missing from gernas-telemetry.yaml?",
       "It runs normally, untraced, with one warning. <code>gernas check</code> catches it before deployment.",
-      "", see("gernas: lc_complaince — not in the config file and no kind= was given — the function runs untraced\n\n$ gernas check .\n  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas.yaml (did you mean 'lc_compliance'?) — it would run untraced; add it under its section (use_cases:, agents:, tools: …)", "What you see")),
+      "", see("gernas: lc_complaince — not in the config file and no kind= was given — the function runs untraced\n\n$ gernas check .\n  ERROR   inference/x.py:72: 'lc_complaince' is not in gernas-telemetry.yaml (did you mean 'lc_compliance'?) — it would run untraced; add it under its section (use_cases:, agents:, tools: …)", "What you see")),
 ])
 
 B2 = Aspect("b2", "B. Coverage", "B2. What is captured automatically", "Things recorded with no decorator and no code.", [
@@ -325,7 +325,7 @@ B3 = Aspect("b3", "B. Coverage", "B3. What a use case must instrument", "The rul
       "<p>Too many spans cost money and hide the story; too few miss where the time and failures are.</p>",
       see("lc-workability: one transaction ≈ 30–45 spans\n(1 use case, ~10 agent runs, ~14 LLM calls, ~8 tool calls, 1–2 searches)", "Typical size (lc-workability)")),
     Q("Who decides agent and tool names, and how do they stay consistent?",
-      "The use case owner names them in <code>gernas.yaml</code>; an optional approved-names file makes <code>gernas check</code> reject any other name.",
+      "The use case owner names them in <code>gernas-telemetry.yaml</code>; an optional approved-names file makes <code>gernas check</code> reject any other name.",
       "", code("names:\n  registry: ${GERNAS_NAMES_REGISTRY:-}", "yaml", validate=True),
       where=c("src/gernas/settings.py") + " (names section)", status="partial"),
     Q("How do we know a team has not missed anything important?",
@@ -372,7 +372,7 @@ C1 = Aspect("c1", "C. Data", "C1. What data is collected", "Exactly what is stor
       "Counters and histograms for use cases, agent runs, LLM calls, tools, retrieval, HITL, evaluation and the SDK's own health.",
       "", details("All metrics (generated)", g.metrics_table()), where=c("registry/metrics.yaml")),
     Q("Where does each value come from?",
-      "From the code (function name, timing, errors), from <code>gernas.yaml</code> (facts), from arguments / results (per-call values), from environment variables (ids per environment), or worked out by the SDK (run id, step count, tokens).",
+      "From the code (function name, timing, errors), from <code>gernas-telemetry.yaml</code> (facts), from arguments / results (per-call values), from environment variables (ids per environment), or worked out by the SDK (run id, step count, tokens).",
       "", code("tools:\n  appian_callback_post:                          # tool_id: the entry name\n    tool_type: api                               # a fact, from the file\n    api_operation: {from_arg: url}               # per call, from an argument\n    failed_when: {field: status_code, gte: 500}  # per call, from the result", "yaml")),
 ])
 
@@ -509,7 +509,7 @@ D3 = Aspect("d3", "D. Privacy and security", "D3. User identity (HMAC token)", "
 ])
 
 D4 = Aspect("d4", "D. Privacy and security", "D4. Secrets", "Keys, passwords and tokens.", [
-    Q("Can a secret end up in gernas.yaml?",
+    Q("Can a secret end up in gernas-telemetry.yaml?",
       "No. The loader refuses any key that looks like a secret.",
       "", code("tools:\n  appian_callback_post:\n    api_key: abc", "text")
       + see("tools.appian_callback_post.api_key: secrets must not be in the config file — use an environment variable"),
@@ -523,7 +523,7 @@ D4 = Aspect("d4", "D. Privacy and security", "D4. Secrets", "Keys, passwords and
 ])
 
 D5 = Aspect("d5", "D. Privacy and security", "D5. Security of the SDK itself", "Can the SDK be a risk to our apps?", [
-    Q("Can gernas.yaml run code?",
+    Q("Can gernas-telemetry.yaml run code?",
       "No. It is read with a safe YAML loader, and values are only paths, fixed values and simple rules. No lambdas, no expressions.",
       "", code("use_cases:\n  handle_message:\n    transaction_id: {from_arg: message.transactionId}   # a path, not code\n    failed_when: {field: status_code, gte: 500}          # a fixed rule", "yaml", validate=True),
       where=c("src/gernas/settings.py") + " (yaml.safe_load), " + c("src/gernas/declarative.py")),
@@ -652,7 +652,7 @@ F1 = Aspect("f1", "F. Operations", "F1. Reliability", "What happens when somethi
           ["node replaced", "what was still queued on that node"],
           ["ADX unreachable", "gateway disk queue (8 GiB per replica), retried for 10 minutes"],
       ]), where=c("collector/helm/gernas-otel-agent/files/agent-config.yaml") + ", " + c("collector/otel-collector-config.yaml"), status="partial"),
-    Q("What if gernas.yaml has a mistake in production?",
+    Q("What if gernas-telemetry.yaml has a mistake in production?",
       "The SDK logs every problem and stays off; the app runs normally without telemetry. CI should catch it first.",
       "", see("gernas: telemetry is off — Invalid Gernas config …")),
     Q("How is the telemetry system itself monitored?",
@@ -687,8 +687,8 @@ F3 = Aspect("f3", "F. Operations", "F3. Running it", "Deployment and day-to-day.
       "Run the service with <code>GERNAS_EXPORTER=jsonl</code> and look in <code>logs/telemetry.jsonl</code>. If spans are there, the code and the file are fine and the problem is the Collector connection.",
       "", code("gernas check .                       # the file and the code first\n$env:GERNAS_EXPORTER=\"jsonl\"\npython bus.py\nGet-Content logs\\telemetry.jsonl -Tail 3", "shell")),
     Q("Who supports the teams?",
-      "Not yet defined. Suggested: platform team owns the Collector; SDK owners own the library and registry; use case owners own their gernas.yaml.",
-      "", table(["Area", "Suggested owner"], [["SDK, registry, docs", "GERNAS SDK team"], ["Collector, APIM route", "Platform / APIM team"], ["ADX, Opik", "Data platform team"], ["gernas.yaml per use case", "use case owner"]]),
+      "Not yet defined. Suggested: platform team owns the Collector; SDK owners own the library and registry; use case owners own their gernas-telemetry.yaml.",
+      "", table(["Area", "Suggested owner"], [["SDK, registry, docs", "GERNAS SDK team"], ["Collector, APIM route", "Platform / APIM team"], ["ADX, Opik", "Data platform team"], ["gernas-telemetry.yaml per use case", "use case owner"]]),
       status="confirm"),
 ])
 
@@ -696,15 +696,15 @@ F3 = Aspect("f3", "F. Operations", "F3. Running it", "Deployment and day-to-day.
 
 G1 = Aspect("g1", "G. Adoption", "G1. Effort for a team", "What a team actually does.", [
     Q("What does a team actually do?",
-      "Writes one <code>gernas.yaml</code> and adds <code>@gernas.trace</code> to the functions that matter. No other telemetry code.",
+      "Writes one <code>gernas-telemetry.yaml</code> and adds <code>@gernas.trace</code> to the functions that matter. No other telemetry code.",
       "", code(g.LC_YAML, "yaml", validate=True)),
     Q("How long does it take?",
       "Estimate: about half a day for a project like lc-workability (25 decorated functions), most of it deciding which functions matter.",
-      "", see("lc-workability: 25 decorated functions, ~140-line gernas.yaml, 0 lines of other telemetry code (except one record_retry)"),
+      "", see("lc-workability: 25 decorated functions, ~140-line gernas-telemetry.yaml, 0 lines of other telemetry code (except one record_retry)"),
       status="partial"),
     Q("What tools help a team?",
       "A command that writes a starter file, a checker and a guide per framework; plus the developer guide and a 7-step README.",
-      "", code("gernas init                # write a starter gernas.yaml\ngernas check .             # code + file together\ngernas docs servicebus     # what to add for one framework", "shell")),
+      "", code("gernas init                # write a starter gernas-telemetry.yaml\ngernas check .             # code + file together\ngernas docs servicebus     # what to add for one framework", "shell")),
     Q("How is it enforced in CI?",
       "<code>gernas check .</code> exits with 1 on any error; <code>GERNAS_STRICT=true</code> turns runtime warnings into test failures.",
       "", code("- run: gernas check .\n- run: pytest\n  env: {GERNAS_STRICT: \"true\"}", "yaml")),
@@ -717,7 +717,7 @@ G1 = Aspect("g1", "G. Adoption", "G1. Effort for a team", "What a team actually 
 
 G2 = Aspect("g2", "G. Adoption", "G2. Adoption status", "Where we are today.", [
     Q("Which projects are instrumented?",
-      "All 10 use-case projects in this repository use <code>@gernas.trace</code> + <code>gernas.yaml</code>.",
+      "All 10 use-case projects in this repository use <code>@gernas.trace</code> + <code>gernas-telemetry.yaml</code>.",
       "", table(["Project", "Status"], [[e(p), "instrumented, <code>gernas check</code> passes"] for p in (
           "lc-workability", "collections_workability", "FSK", "IHS", "PurpleTrac", "imb", "tradeOrchestrator",
           "gernasserviceapis", "gernas_backend_apis", "compliance-checks")])),
@@ -738,8 +738,8 @@ G3 = Aspect("g3", "G. Adoption", "G3. Quality of the SDK", "How we know it works
       "Reference tables, redaction examples and this Q&amp;A's facts are generated from the code; every YAML example is validated by a test; CI fails if the docs are stale.",
       "", code("python scripts/build_docs.py --check\npython scripts/build_qa.py --check", "shell")),
     Q("How do teams test their own instrumentation?",
-      "With an in-memory exporter in unit tests, using their real gernas.yaml.",
-      "", code('EXPORTER = InMemorySpanExporter()\ngernas.init_gernas(GernasConfig(...), span_exporter=EXPORTER)\nsettings.set_catalogue(settings.load("gernas.yaml"))\nhandle_message({"transactionId": "TXN-1", ...}, None, {})\nassert any(s.name == "use_case.request" for s in EXPORTER.get_finished_spans())')),
+      "With an in-memory exporter in unit tests, using their real gernas-telemetry.yaml.",
+      "", code('EXPORTER = InMemorySpanExporter()\ngernas.init_gernas(GernasConfig(...), span_exporter=EXPORTER)\nsettings.set_catalogue(settings.load("gernas-telemetry.yaml"))\nhandle_message({"transactionId": "TXN-1", ...}, None, {})\nassert any(s.name == "use_case.request" for s in EXPORTER.get_finished_spans())')),
 ])
 
 # ── H. AI value ──────────────────────────────────────────────────────────────
@@ -896,7 +896,7 @@ B3.questions += [
     Q("Do teams need to change their business logic?",
       "No. Only decorator lines are added; return values, exceptions and behaviour stay the same.",
       "", code('@gernas.trace("lc_compliance")      # the only line added\ndef run(self, conversation_id, event, res_trade_rule, key, field_id): ...')),
-    Q("What must never be put in gernas.yaml?",
+    Q("What must never be put in gernas-telemetry.yaml?",
       "Secrets, and paths that point at personal free text (names, addresses, message bodies).",
       "", code("api_key: ...                                   # refused by the loader\nchannel: {from_arg: message.customer_name}     # allowed technically, but wrong: a name is not a channel", "text")),
     Q("How is a batch job instrumented (one call, many transactions)?",
@@ -962,7 +962,7 @@ D2.questions += [
 D3.questions += [
     Q("Is recording a user id needed at all?",
       "No, it is optional. Without <code>user_id</code> in YAML or without the key, no identity is recorded.",
-      "", code("context:\n  process:\n    channel: {from_arg: channel}     # user_id simply left out", "yaml", validate=True)),
+      "", code("use_cases:\n  handle_message:\n    session_id: $args.message.transactionId     # user_id simply left out", "yaml", validate=True)),
     Q("Can the same user be linked across use cases?",
       "Only if they share the same token key. One key per use case prevents linking; one shared key allows bank-wide user analytics. This is a policy choice.",
       "", code('same key:      lc-workability u123 -> 93bc…   collections u123 -> 93bc…   (linkable)\ndifferent key: lc-workability u123 -> 93bc…   collections u123 -> 5e01…   (not linkable)', "text"),

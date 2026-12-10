@@ -1,4 +1,4 @@
-"""JSON Schema for ``gernas.yaml`` — built from :mod:`gernas.keys` and the loader, never by hand.
+"""JSON Schema for ``gernas-telemetry.yaml`` — built from :mod:`gernas.keys` and the loader, never by hand.
 
 Editors that speak the YAML language server (VS Code "YAML", IntelliJ, Neovim) read it
 through the first line of the file::
@@ -41,7 +41,7 @@ def _literal(key: str) -> dict[str, Any]:
 
 def _value_schema(kind: str, key: str) -> dict[str, Any]:
     tier, example, sdk = keys.KEYS[kind][key]
-    label = {keys.REQUIRED: "REQUIRED", keys.RECOMMENDED: "RECOMMENDED", keys.OPTIONAL: "Optional"}[tier]
+    label = keys.LABELS[tier]
     description = f"{label}. Span attribute gernas.{key}. When omitted the SDK records: {sdk}."
     literal = _literal(key)
     if key in settings._STATIC_ONLY:
@@ -83,7 +83,7 @@ def _flat(names: Any, descriptions: dict[str, str] | None = None, required: list
 
 
 def build_schema() -> dict[str, Any]:
-    """The JSON Schema (draft-07) of ``gernas.yaml`` for this SDK version."""
+    """The JSON Schema (draft-07) of ``gernas-telemetry.yaml`` for this SDK version."""
     from gernas._version import __version__
 
     identity = settings._SECTION_TO_ENV["application"]

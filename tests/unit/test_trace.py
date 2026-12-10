@@ -25,7 +25,7 @@ steps:
 
 
 def catalogue(tmp_path):
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text(CATALOGUE, encoding="utf-8")
     return settings.load(path)
 

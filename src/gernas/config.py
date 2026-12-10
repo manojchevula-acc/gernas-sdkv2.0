@@ -118,7 +118,7 @@ class GernasConfig:
             raise GernasConfigError(
                 "Missing required Gernas configuration: "
                 + ", ".join(missing)
-                + ". Set these environment variables or the application: section of gernas.yaml "
+                + ". Set these environment variables or the application: section of gernas-telemetry.yaml "
                 "(see docs/gernas-sdk-guide.html#config)."
             )
         if self.exporter not in EXPORTERS:

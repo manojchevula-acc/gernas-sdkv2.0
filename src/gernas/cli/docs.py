@@ -1,10 +1,10 @@
 """``gernas docs`` — how to instrument one framework: imports, decorators, where they go,
-a small working example, and the ``gernas.yaml`` it needs.
+a small working example, and the ``gernas-telemetry.yaml`` it needs.
 
 Every name shown here is public SDK API: ``@gernas.trace`` (the only decorator) and the
 framework adapters ``gernas.track_langgraph`` / ``track_langchain`` / ``track_agent_framework``.
 FastAPI requests, Service Bus messages, model SDK calls and outgoing HTTP need no code
-(``auto:`` in gernas.yaml).
+(``auto:`` in gernas-telemetry.yaml).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 
-#: what every gernas.yaml needs, whatever the framework
+#: what every gernas-telemetry.yaml needs, whatever the framework
 COMMON_YAML = """\
 schema_version: 1
 application:
@@ -28,17 +28,38 @@ auto:
   llm_clients: [azure_openai]             # model SDK calls traced with no code
 """
 
-#: section of gernas.yaml -> (span it records, what to put there)
+#: section of gernas-telemetry.yaml -> (span it records, what to put there)
 KINDS: tuple[tuple[str, str, str], ...] = (
     ("use_cases", "use_case.request", "the function where one request or job enters"),
     ("agents", "agent.run", "an agent you wrote yourself (not needed with an adapter)"),
+    ("planning", "agent.plan", "the function that makes a plan (re-plans are counted by the SDK)"),
+    ("steps", "agent.step", "one step inside a run you want timed on its own"),
+    ("delegations", "agent.delegate", "a hand-off to another agent (A2A, sub-agent)"),
+    ("llms", "llm.call", "a model call through a client the SDK does not patch"),
+    ("embeddings", "embedding.create", "an embedding call through your own code"),
     ("tools", "tool.call", "a call to an API, database, blob store, queue or MCP server"),
     ("retrievers", "retrieval.search", "a search / RAG query"),
-    ("llms", "llm.call", "a model call through a client the SDK does not patch"),
-    ("guardrails", "guardrail.check", "a policy decision: allow / deny / warn / escalate"),
+    ("memory", "memory.access", "a read or write of agent memory"),
     ("documents", "document.process", "processing one received document"),
-    ("steps", "agent.step", "one step inside a run you want timed on its own"),
+    ("guardrails", "guardrail.check", "a policy decision: allow / deny / warn / escalate"),
+    ("content_safety", "content_safety.check", "a moderation check: blocked or not"),
+    ("hitl", "hitl.approval", "a request for a human approval"),
 )
+
+
+def _use_case(name: str, param: str, note: str = "") -> str:
+    """A ``use_cases`` entry with every MANDATORY key, mapped from the handler's parameter *param*."""
+    comment = f"  # {note}" if note else ""
+    return (
+        f"use_cases:\n  {name}:{comment}\n"
+        "    department: trade-ops                      # MANDATORY · YOU DECLARE\n"
+        f"    session_id: $args.{param}.transactionId    # MANDATORY · YOU MAP: the first word is a parameter\n"
+        f"    user_id: $args.{param}.user_oid\n"
+        f"    task_id: $args.{param}.taskId\n"
+        f"    tenant: $args.{param}.tenant\n"
+        f"    principal_type: $args.{param}.principalType\n"
+        "    business_outcome: $result.outcome\n"
+    )
 
 
 @dataclass(frozen=True)
@@ -75,13 +96,11 @@ graph = gernas.track_langgraph(
 )
 
 @gernas.trace
-def answer_question(question: str) -> str:
-    return graph.invoke({"question": question})["answer"]
+def answer_question(request: dict) -> dict:
+    answer = graph.invoke({"question": request["question"]})["answer"]
+    return {"answer": answer, "outcome": "success"}
 ''',
-        yaml="""\
-use_cases:
-  answer_question: {}
-""",
+        yaml=_use_case("answer_question", "request"),
     ),
     "langchain": Guide(
         label="LangChain",
@@ -104,13 +123,11 @@ chain = gernas.track_langchain(
 )
 
 @gernas.trace
-def answer_question(question: str) -> str:
-    return chain.invoke({"question": question}).content
+def answer_question(request: dict) -> dict:
+    answer = chain.invoke({"question": request["question"]}).content
+    return {"answer": answer, "outcome": "success"}
 ''',
-        yaml="""\
-use_cases:
-  answer_question: {}
-""",
+        yaml=_use_case("answer_question", "request"),
     ),
     "agent_framework": Guide(
         label="Microsoft Agent Framework",
@@ -133,13 +150,11 @@ agent = Agent(
 )
 
 @gernas.trace
-async def quote(question: str) -> str:
-    return (await agent.run(question)).text
+async def quote(request: dict) -> dict:
+    text = (await agent.run(request["question"])).text
+    return {"quote": text, "outcome": "success"}
 ''',
-        yaml="""\
-use_cases:
-  quote: {}
-""",
+        yaml=_use_case("quote", "request"),
     ),
     "fastapi": Guide(
         label="FastAPI",
@@ -159,12 +174,9 @@ app = FastAPI()
 @app.post("/check")
 @gernas.trace
 def handle_check(payload: dict) -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "outcome": "success"}
 ''',
-        yaml="""\
-use_cases:
-  handle_check: {}        # session from payload.transactionId, channel api, outcome: by the SDK
-""",
+        yaml=_use_case("handle_check", "payload", "channel api and the caller's trace: observed"),
     ),
     "servicebus": Guide(
         label="Azure Service Bus worker",
@@ -183,7 +195,7 @@ from azure.servicebus import ServiceBusClient
 
 @gernas.trace
 def handle_message(message: dict, application_properties: dict | None = None) -> dict:
-    return {"status": "done"}
+    return {"status": "done", "outcome": "success"}
 
 def main(connection: str) -> None:
     with ServiceBusClient.from_connection_string(connection) as client:
@@ -192,15 +204,12 @@ def main(connection: str) -> None:
                 handle_message(json.loads(str(msg)), msg.application_properties)
                 receiver.complete_message(msg)
 ''',
-        yaml="""\
-use_cases:
-  handle_message: {}      # session from message.transactionId, trace from application_properties
-""",
+        yaml=_use_case("handle_message", "message", "trace from application_properties: observed"),
     ),
     "python": Guide(
         label="Plain Python / custom agent",
         imports="import gernas",
-        use="@gernas.trace on each function that matters; gernas.yaml decides what it records",
+        use="@gernas.trace on each function that matters; gernas-telemetry.yaml decides what it records",
         where=(
             "Decorate the entry point, your agents and the external calls — not small helpers.",
             "The section a name is listed under decides the span (see the table below).",
@@ -221,16 +230,19 @@ def run_kyc(customer_id: str) -> dict:
 def handle_request(request: dict) -> dict:
     return run_kyc(request["customerId"])
 ''',
-        yaml="""\
-use_cases:
-  handle_request: {}      # session from request.transactionId
+        yaml=_use_case("handle_request", "request")
+        + """\
 agents:
   kyc_agent:
     agent_type: worker
+    agent_id: kyc_agent
+    agent_name: KYC Agent
+    agent_version: ${KYC_AGENT_VERSION:-1.0.0}
 tools:
   lookup_customer:
     tool_type: api
-    dependency: core-banking
+    tool_id: lookup_customer
+    tool_version: v1
 """,
     ),
 }
@@ -240,7 +252,7 @@ ORDER = ("langgraph", "langchain", "agent_framework", "fastapi", "servicebus", "
 
 
 def yaml_for(key: str) -> str:
-    """The complete gernas.yaml of one guide."""
+    """The complete gernas-telemetry.yaml of one guide."""
     return COMMON_YAML + GUIDES[key].yaml
 
 
@@ -253,14 +265,14 @@ def render(key: str) -> str:
     out = [f"== {guide.label} ==", "", "1. Import", f"    {guide.imports}", "", "2. What to use", f"    {guide.use}"]
     out += ["", "3. Where it goes", *(f"    {line}" for line in guide.where)]
     out += ["", "4. Example", *indent(guide.example)]
-    out += ["", "5. gernas.yaml (next to your code; Initialise writes the first part for you)", *indent(yaml_for(key))]
+    out += ["", "5. gernas-telemetry.yaml (next to your code; Initialise writes the first part for you)", *indent(yaml_for(key))]
     if key == "python":
         out += ["", "    section          span                put a function here when it is …"]
         out += [f"    {section:<16} {span:<19} {what}" for section, span, what in KINDS]
     out += [
         "",
         "Model SDK calls (auto.llm_clients) and outgoing HTTP need no decorator. There is no init()",
-        "call: the SDK starts the first time a traced function runs and reads ./gernas.yaml",
+        "call: the SDK starts the first time a traced function runs and reads ./gernas-telemetry.yaml",
         "(or GERNAS_CONFIG_PATH). Then run Check my setup (gernas check .).",
     ]
     return "\n".join(out)

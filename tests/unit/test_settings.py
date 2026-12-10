@@ -36,7 +36,7 @@ memory:
 """
 
 
-def write(tmp_path, text: str, name: str = "gernas.yaml"):
+def write(tmp_path, text: str, name: str = "gernas-telemetry.yaml"):
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     return path
@@ -287,11 +287,11 @@ def test_check_finds_names_missing_from_the_file_and_unused_entries(tmp_path, ca
 
     assert check_cli.main([str(tmp_path)]) == 1
     captured = capsys.readouterr()
-    assert "'fetch_customer_profle' is not in gernas.yaml (did you mean 'fetch_customer_profile'?)" in captured.out
+    assert "'fetch_customer_profle' is not in gernas-telemetry.yaml (did you mean 'fetch_customer_profile'?)" in captured.out
     assert "app.py:8" in captured.out
     assert "'load_session' is declared but no @gernas.trace uses it" in captured.out
     assert "app.py:12: @gernas.trace_tool was removed" in captured.out
-    assert "use @gernas.trace and put 'legacy' under `tools:` in gernas.yaml" in captured.out
+    assert "use @gernas.trace and put 'legacy' under `tools:` in gernas-telemetry.yaml" in captured.out
 
 
 def test_check_enforces_the_names_registry(tmp_path):
@@ -335,3 +335,44 @@ def test_request_defaults_apply_to_use_cases(tmp_path):
     catalogue = settings.load(write(tmp_path, text))
     assert catalogue.merged("handle") == {"channel": "mobile", "request_type": "onboarding"}
     assert "channel" not in catalogue.merged("fetch_customer_profile")
+
+
+def test_the_sdk_finds_gernas_telemetry_yaml_in_the_working_directory(tmp_path, monkeypatch):
+    # what @gernas.trace reads on its first call (auto_configure -> find_config_path)
+    monkeypatch.delenv(settings.CONFIG_PATH_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    path = write(tmp_path, BASE)
+    assert settings.DEFAULT_CONFIG_FILE == "gernas-telemetry.yaml"
+    assert settings.find_config_path() == str(path)
+
+
+def test_the_old_file_name_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.delenv(settings.CONFIG_PATH_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path, BASE, name="gernas" + ".yaml")
+    assert settings.find_config_path() is None
+
+
+def test_no_tracked_file_mentions_the_old_config_name():
+    import re
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    old = re.compile(r"\bgernas\." + "yaml" + r"\b")  # built so this test does not match itself
+    scope = ("src", "tests", "scripts", "examples", "README.md", "pyproject.toml")
+    try:
+        listed = subprocess.run(["git", "ls-files", "--", *scope], cwd=root, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    found = []
+    for name in listed.stdout.splitlines():
+        path = root / name
+        if not path.is_file() or "changelog" in path.name.lower():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (UnicodeDecodeError, OSError):
+            continue
+        found += [f"{name}:{n}" for n, line in enumerate(lines, 1) if old.search(line)]
+    assert not found, "use gernas-telemetry.yaml (settings.DEFAULT_CONFIG_FILE): " + ", ".join(found)

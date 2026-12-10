@@ -1,4 +1,4 @@
-"""The SDK fills every span attribute itself; gernas.yaml only overrides.
+"""The SDK fills every span attribute itself; gernas-telemetry.yaml only overrides.
 
 * failure and outcome from the returned value (gernas.outcome) — no rule in the file
 * request context and the caller's trace found at the request root (gernas.discovery)
@@ -19,7 +19,7 @@ from gernas.attributes import Ctx
 
 
 def load(tmp_path, text: str, **kwargs):
-    path = tmp_path / "gernas.yaml"
+    path = tmp_path / "gernas-telemetry.yaml"
     path.write_text("schema_version: 1\n" + textwrap.dedent(text), encoding="utf-8")
     return settings.load(path, **kwargs)
 

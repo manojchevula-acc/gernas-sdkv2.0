@@ -1,0 +1,63 @@
+# gernas-telemetry.yaml for examples/yaml_quickstart/app.py — the ONLY telemetry config of the app.
+#
+#   python examples/yaml_quickstart/app.py          (prints spans to the console)
+#   gernas check examples/yaml_quickstart            (code + this file together)
+
+schema_version: 1
+
+application:
+  service_name: ${GERNAS_SERVICE_NAME:-quickstart-api}
+  application_id: ${GERNAS_APPLICATION_ID:-quickstart}
+  use_case_id: ${GERNAS_USE_CASE_ID:-UC-QUICKSTART}
+  business_domain: ${GERNAS_BUSINESS_DOMAIN:-retail_banking}
+  environment: ${GERNAS_ENVIRONMENT:-local}
+
+export:
+  exporter: ${GERNAS_EXPORTER:-console}
+
+# One request = one use case. Every key below is a span attribute. MANDATORY · YOU DECLARE
+# keys are what only the team knows; MANDATORY · YOU MAP keys point at the real value in the
+# request or result. Everything else (failures, channel, scores, tokens) the SDK observes.
+use_cases:
+  handle_request:
+    department: retail-cards                     # MANDATORY · YOU DECLARE
+    session_id: $args.request.id                 # MANDATORY · YOU MAP — the SDK looks for session ids, not "id"
+    user_id: $args.request.user_oid              # MANDATORY · YOU MAP — emitted only as tokenized_user_id
+    task_id: $args.request.task_id               # MANDATORY · YOU MAP
+    tenant: $args.request.tenant                 # MANDATORY · YOU MAP
+    principal_type: $args.request.principal_type # MANDATORY · YOU MAP — from the caller's identity
+    business_outcome: {from: $result.answered, map: {true: success, false: failure}}  # MANDATORY · YOU MAP
+    request_type: $args.request.type             # optional — the SDK looks for request_type / process, not "type"
+    # channel is observed by itself: request["channel"]
+
+agents:
+  answer_question:
+    agent_type: worker                           # MANDATORY · YOU DECLARE — a returned ok: false is a failure by itself
+    agent_id: answer_question                    # MANDATORY · YOU DECLARE — the id in the agent registry
+    agent_name: Product Q&A Agent                # MANDATORY · YOU DECLARE
+    agent_version: ${ANSWER_AGENT_VERSION:-1.0.0}  # MANDATORY · YOU DECLARE — from CI
+
+guardrails:
+  pii_screen:
+    policy_id: PDPL-IN-001                       # MANDATORY · YOU DECLARE
+    policy_decision: {from: $result.has_pii, map: {true: deny}, default: allow}  # MANDATORY · YOU MAP
+    risk_classification: $result.category        # MANDATORY · YOU MAP — the risk the check found
+
+retrievers:
+  search_products:
+    knowledge_domain: card-products              # MANDATORY · YOU DECLARE
+    index_id: products-v3                        # not Azure AI Search: the SDK cannot observe the index
+    retrieval_strategy: hybrid                   # not Azure AI Search: the SDK cannot observe the strategy
+
+tools:
+  fetch_customer:
+    tool_type: api                               # MANDATORY · YOU DECLARE — a returned status_code >= 500 is a failure by itself
+    tool_id: fetch_customer                      # MANDATORY · YOU DECLARE — the id in the tool registry
+    tool_version: v2                             # MANDATORY · YOU DECLARE
+    dependency: core-banking                     # optional — no real HTTP call here for the SDK to observe
+
+llms:
+  call_model:
+    provider: azure_openai                       # MANDATORY · YOU DECLARE
+    prompt_template_id: product-answer           # MANDATORY · YOU DECLARE
+    prompt_version: "1"                          # MANDATORY · YOU DECLARE
