@@ -227,7 +227,7 @@ groups:
     - gpt-4o-2024-08-06
 - id: registry.gernas.prompt
   type: attribute_group
-  brief: Which prompt template produced a model call (never the prompt text).
+  brief: Which prompt template produced a model call (the prompt text itself goes to gen_ai.input.messages, only with privacy.capture_content).
   attributes:
   - id: gernas.prompt_template_id
     type: string
@@ -245,7 +245,7 @@ groups:
     - '3'
 - id: registry.gernas.knowledge
   type: attribute_group
-  brief: Knowledge / retrieval context (query text is never captured).
+  brief: Knowledge / retrieval context (query text goes to gernas.input, only with privacy.capture_content).
   attributes:
   - id: gernas.knowledge_domain
     type: string
@@ -925,6 +925,25 @@ groups:
     stability: development
     examples:
     - 200
+- id: registry.gernas.content
+  type: attribute_group
+  brief: Scrubbed input and output of a span that has no OTel GenAI content key (use case, retrieval, memory, document, guardrail, step, plan, hand-off, approval). LLM, agent and tool content uses the OTel
+    GenAI keys gen_ai.input.messages / gen_ai.output.messages / gen_ai.tool.call.arguments / gen_ai.tool.call.result.
+  attributes:
+  - id: gernas.input
+    type: string
+    brief: Scrubbed, truncated JSON of the span's input (arguments or $args mapping); only with privacy.capture_content
+    requirement_level: opt_in
+    stability: development
+    examples:
+    - '{"question": "Which card suits [EMAIL]?"}'
+  - id: gernas.output
+    type: string
+    brief: Scrubbed, truncated JSON of the span's output (return value or $result mapping); only with privacy.capture_content
+    requirement_level: opt_in
+    stability: development
+    examples:
+    - '{"answer": "Gold card"}'
 - id: span.gernas.use_case
   type: span
   span_kind: server

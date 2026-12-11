@@ -1,7 +1,7 @@
 domain: prompt
 blueprint: true
 owner: Prompt registry
-brief: Which prompt template produced a model call (never the prompt text).
+brief: Which prompt template produced a model call (the prompt text itself goes to gen_ai.input.messages, only with privacy.capture_content).
 fields:
   - {name: PROMPT_TEMPLATE_ID, key: gernas.prompt_template_id, type: string, required: conditional, sensitivity: internal, cardinality: bounded, rollup: true, action: keep, source: GERNAS-REQ-013, brief: Prompt template identifier, example: answer_v}
   - {name: PROMPT_VERSION, key: gernas.prompt_version, type: string, required: conditional, sensitivity: internal, cardinality: growing, rollup: true, action: keep, source: GERNAS-REQ-013, brief: Prompt template version, example: "3"}

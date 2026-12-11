@@ -72,6 +72,11 @@ export:
 auto:
   llm_clients: [azure_openai, openai, anthropic]                    # model SDK calls traced with no entry (no prompt ids on those)
 
+privacy:
+  capture_content: ${GERNAS_CAPTURE_CONTENT:-false}                 # true: prompts / inputs / outputs on spans, PII-scrubbed first. OFF by default — prod needs CISO sign-off
+  max_content_chars: ${GERNAS_MAX_CONTENT_CHARS:-8192}              # per attribute, after scrubbing
+  mask_keys: []                                                     # extra field names always masked, e.g. [customer_name, mobile]
+
 # =============================================================================================
 # use_cases — your REQUEST ENTRY POINT functions (HTTP handler, message handler)  · span use_case.request
 # =============================================================================================

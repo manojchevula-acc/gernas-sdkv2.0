@@ -25,9 +25,6 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from opentelemetry import context as otel_context
-from opentelemetry import trace
-
 from agent_framework import (
     AgentContext,
     AgentMiddleware,
@@ -36,7 +33,10 @@ from agent_framework import (
     FunctionInvocationContext,
     FunctionMiddleware,
 )
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 
+from gernas import content
 from gernas.attributes import Ctx
 from gernas.decorators._core import Call, Spec, _begin, _end, _guard, settle, wrap
 from gernas.decorators.agent import AgentSpec
@@ -122,7 +122,25 @@ async def _process(spec: Spec, run_sync: Callable[..., Awaitable[Any]], context:
         finish(None, None)
 
 
+def _context_messages(call: Call) -> dict[str, Any]:
+    """The messages of an Agent Framework agent / chat context, with their roles (privacy.capture_content)."""
+    context = call.args[0]
+    out: dict[str, Any] = {}
+    options = getattr(context, "options", None)
+    instructions = options.get("instructions") if isinstance(options, dict) else getattr(options, "instructions", None)
+    system = content.system_instructions(instructions)
+    if system:
+        out[content.SYSTEM_INSTRUCTIONS] = system
+    found = content.messages(list(getattr(context, "messages", None) or []))
+    if found:
+        out[content.INPUT_MESSAGES] = found
+    return out
+
+
 class _AgentSpec(AgentSpec):
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return _context_messages(call)
+
     def start(self, span: Any, call: Call) -> None:
         context: AgentContext = call.args[0]
         call.state["payload"] = [getattr(m, "text", str(m)) for m in (getattr(context, "messages", None) or [])]
@@ -149,6 +167,9 @@ class GernasAgentMiddleware(AgentMiddleware):
 
 
 class _ChatSpec(LLMSpec):
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return _context_messages(call)
+
     def _model(self, call: Call) -> str | None:
         context: ChatContext = call.args[0]
         options = getattr(context, "options", None) or {}

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from contextlib import contextmanager
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -329,7 +329,11 @@ def init_gernas(
             tracer_provider = TracerProvider(
                 resource=resource,
                 sampler=ParentBased(root=TraceIdRatioBased(cfg.sampling_rate)),
-                span_limits=SpanLimits(max_attribute_length=MAX_ATTRIBUTE_LENGTH),
+                span_limits=SpanLimits(
+                    max_attribute_length=max(MAX_ATTRIBUTE_LENGTH, cfg.max_content_chars)
+                    if cfg.capture_content
+                    else MAX_ATTRIBUTE_LENGTH
+                ),
             )
         tracer_provider.add_span_processor(_BaggageSpanProcessor())
         tracer_provider.add_span_processor(

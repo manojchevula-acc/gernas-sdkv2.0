@@ -1,9 +1,10 @@
 # Third-party attribute keys (OTel semantic conventions and the Microsoft Agent
 # Framework's own spans) that the Collector's deny-by-default redaction processor
 # lets through in addition to every registry key whose action != drop.
-# Payload-bearing framework keys (gen_ai.input.messages, gen_ai.output.messages,
-# gen_ai.system_instructions, gen_ai.tool.call.arguments/result, gen_ai.*.message)
-# are deliberately NOT listed: they never reach a store (PDPL).
+# The OTel GenAI content keys below carry prompts / completions / tool payloads. The SDK
+# writes them only when privacy.capture_content is on, after PII scrubbing; the Collector's
+# blocked_values mask the same patterns again. Other framework payload keys (gen_ai.*.message)
+# stay out.
 allowed_keys:
   # OTel resource semconv (the redaction processor also filters resource attributes)
   - service.name
@@ -34,6 +35,12 @@ allowed_keys:
   - gen_ai.usage.cache_read.input_tokens
   - gen_ai.usage.reasoning.output_tokens
   - gen_ai.token.type
+  # OTel GenAI content (privacy.capture_content; PII-scrubbed by the SDK, masked again here)
+  - gen_ai.system_instructions
+  - gen_ai.input.messages
+  - gen_ai.output.messages
+  - gen_ai.tool.call.arguments
+  - gen_ai.tool.call.result
   # Agent Framework workflow spans
   - workflow.id
   - workflow.name

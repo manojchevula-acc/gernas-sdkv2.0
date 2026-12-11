@@ -44,6 +44,7 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from gernas import content
 from gernas.attributes import Ctx, SpanName
 from gernas.decorators._core import get_field as _get_field
 from gernas.decorators._core import stamp_context, stamp_outcome
@@ -123,6 +124,52 @@ def _start(operation: str, provider: str, model: Any) -> Any:
     return span
 
 
+def _record_request(span: Any, operation: str, params: Any) -> None:
+    """Content of a model request (privacy.capture_content): system, messages / input, scrubbed.
+
+    OpenAI / Azure chat ``messages``; Responses ``input`` + ``instructions``; Anthropic
+    ``system`` + ``messages``; Bedrock Converse ``system`` + ``messages`` and InvokeModel
+    ``body``; embeddings ``input``.
+    """
+    if not content.enabled() or not isinstance(params, dict):
+        return
+    try:
+        if operation != SpanName.LLM:
+            content.record(span, Ctx.INPUT, params.get("input"))
+            return
+        body = params.get("body")
+        if body is not None and params.get("messages") is None:  # Bedrock InvokeModel
+            try:
+                params = json.loads(body.decode("utf-8") if isinstance(body, bytes | bytearray) else body)
+            except (ValueError, UnicodeDecodeError, AttributeError):
+                params = {}
+            if not isinstance(params, dict):
+                params = {}
+        system = content.system_instructions(params.get("system") or params.get("instructions"))
+        if system:
+            content.record(span, content.SYSTEM_INSTRUCTIONS, system)
+        sent = params.get("messages")
+        if sent is None:
+            sent = params.get("input") if params.get("input") is not None else params.get("prompt")
+        found = content.messages(sent)
+        if found:
+            content.record(span, content.INPUT_MESSAGES, found)
+        elif sent is not None:
+            content.record(span, Ctx.INPUT, sent)
+    except Exception:  # noqa: BLE001 - telemetry must never break the application
+        pass
+
+
+def _record_response(span: Any, operation: str, result: Any) -> None:
+    """Content of a model response: ``gen_ai.output.messages`` (embedding vectors are never content)."""
+    if operation != SpanName.LLM or result is None or not content.enabled():
+        return
+    try:
+        content.record_many(span, content.model_output(result))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _served_model(result: Any) -> str | None:
     """The model the provider reports for a response or stream event (``.model`` / ``.response.model``)."""
     for source in (result, _get_field(result, "response")):
@@ -152,6 +199,7 @@ def _finish(
     exc: BaseException | None,
     usage: tuple[int | None, int | None, int | None] | None = None,
     served: str | None = None,
+    record_content: bool = True,
 ) -> None:
     if exc is None:
         served = served or _served_model(result)
@@ -165,6 +213,8 @@ def _finish(
             record_usage(span, provider, None if model is None else str(model), operation, *usage)
             if operation == SpanName.LLM:
                 safe_set(span, Ctx.STOP_REASON, extract_stop_reason(result) or _responses_stop_reason(result))
+            if record_content:
+                _record_response(span, operation, result)
             stamp_outcome(span, None)
             span.set_status(Status(StatusCode.OK))
         else:
@@ -216,6 +266,7 @@ def _wrap(original: Any, operation: str, provider: str) -> Any:
         try:
             call_provider = _openai_provider(self, provider)
             span = _start(operation, call_provider, model)
+            _record_request(span, operation, kwargs)
         except Exception:  # noqa: BLE001
             return original(self, *args, **kwargs)
         started = time.perf_counter()
@@ -242,6 +293,7 @@ def _wrap_async(original: Any, operation: str, provider: str) -> Any:
         try:
             call_provider = _openai_provider(self, provider)
             span = _start(operation, call_provider, model)
+            _record_request(span, operation, kwargs)
         except Exception:  # noqa: BLE001
             return await original(self, *args, **kwargs)
         started = time.perf_counter()
@@ -294,9 +346,11 @@ def _as_int(value: Any) -> int | None:
 class _StreamState:
     """What a stream accumulates: first-chunk latency, the last usage seen, the stop reason."""
 
-    __slots__ = ("closed", "first_ms", "usage", "stop", "served")
+    __slots__ = ("closed", "first_ms", "usage", "stop", "served", "texts", "size")
 
     def __init__(self) -> None:
+        self.texts: list[str] | None = [] if content.enabled() else None
+        self.size = 0
         self.closed = False
         self.first_ms: float | None = None
         self.usage: tuple[int | None, int | None, int | None] = (None, None, None)
@@ -314,6 +368,11 @@ class _StreamState:
         if reason:
             self.stop = reason
         self.served = _served_model(item) or self.served
+        if self.texts is not None and self.size < content.max_chars():
+            text = content.stream_text(item)
+            if text:
+                self.texts.append(text)
+                self.size += len(text)
 
     def finish(
         self, span: Any, operation: str, provider: str, model: Any, started: float, exc: BaseException | None
@@ -327,6 +386,10 @@ class _StreamState:
             if output and self.first_ms is not None:
                 seconds = max((time.perf_counter() - started) - self.first_ms / 1000.0, 1e-3)
                 safe_set(span, Ctx.TOKENS_PER_SECOND, round(output / seconds, 3))
+            if self.texts:
+                content.record(
+                    span, content.OUTPUT_MESSAGES, [content.message("".join(self.texts), "assistant", self.stop)]
+                )
         _finish(span, operation, provider, model, None, exc, usage=self.usage, served=self.served)
 
 
@@ -564,7 +627,7 @@ def _bedrock_invoke_usage(payload: Any) -> tuple[int | None, int | None, int | N
     return (_as_int(payload.get("inputTextTokenCount")), output, None)
 
 
-def _replay_invoke_model(result: Any) -> tuple[Any, tuple[int | None, int | None, int | None]]:
+def _replay_invoke_model(result: Any) -> tuple[Any, tuple[int | None, int | None, int | None], Any]:
     """Read the InvokeModel body to count tokens, then hand the caller an identical stream.
 
     ``InvokeModel`` returns a ``StreamingBody``; reading it for telemetry would consume
@@ -573,18 +636,18 @@ def _replay_invoke_model(result: Any) -> tuple[Any, tuple[int | None, int | None
     """
     body = result.get("body") if isinstance(result, dict) else None
     if body is None or not hasattr(body, "read"):
-        return result, (None, None, None)
+        return result, (None, None, None), None
     try:
         from botocore.response import StreamingBody
     except ImportError:  # pragma: no cover - botocore is present whenever this runs
-        return result, (None, None, None)
+        return result, (None, None, None), None
     raw = body.read()
     result["body"] = StreamingBody(io.BytesIO(raw), len(raw))
     try:
         payload = json.loads(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else raw)
     except (ValueError, UnicodeDecodeError):
-        return result, (None, None, None)
-    return result, _bedrock_invoke_usage(payload)
+        return result, (None, None, None), None
+    return result, _bedrock_invoke_usage(payload), payload
 
 
 def _wrap_make_api_call(original: Any) -> Any:
@@ -597,6 +660,7 @@ def _wrap_make_api_call(original: Any) -> Any:
         model = (api_params or {}).get("modelId")
         try:
             span = _start(SpanName.LLM, "bedrock", model)
+            _record_request(span, SpanName.LLM, api_params)
         except Exception:  # noqa: BLE001
             return original(self, operation_name, api_params)
         try:
@@ -606,8 +670,11 @@ def _wrap_make_api_call(original: Any) -> Any:
             raise
         usage = _bedrock_usage(result)
         if operation_name == "InvokeModel":
-            result, usage = _replay_invoke_model(result)
-        _finish(span, SpanName.LLM, "bedrock", model, result, None, usage=usage)
+            result, usage, payload = _replay_invoke_model(result)
+            _record_response(span, SpanName.LLM, payload)  # the decoded body, not the stream object
+            _finish(span, SpanName.LLM, "bedrock", model, result, None, usage=usage, record_content=False)
+        else:
+            _finish(span, SpanName.LLM, "bedrock", model, result, None, usage=usage)
         return result
 
     wrapper.__gernas_patched__ = "bedrock"  # type: ignore[attr-defined]

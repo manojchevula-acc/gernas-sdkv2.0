@@ -30,6 +30,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from gernas import content
 from gernas._metrics import record
 from gernas.attributes import Ctx, Metric, SpanName
 from gernas.decorators._core import get_field, record_exception, stamp_context, stamp_outcome
@@ -61,6 +62,23 @@ def _graph_control(error: BaseException | None) -> str | None:
     if "GraphBubbleUp" not in names:
         return None
     return "interrupted" if "GraphInterrupt" in names else "handed_off"
+
+
+def _record_io(span: Any, inputs: Any, outputs: Any) -> None:
+    """A chain / graph's input or output (privacy.capture_content): messages when it carries them."""
+    if not content.enabled():
+        return
+    try:
+        if inputs is not None:
+            sent = inputs.get("messages") if isinstance(inputs, dict) else None
+            found = content.messages(sent) if sent is not None else None
+            content.record(span, content.INPUT_MESSAGES if found else Ctx.INPUT, found or inputs)
+        if outputs is not None:
+            sent = outputs.get("messages") if isinstance(outputs, dict) else None
+            found = content.messages(sent[-1:], "assistant") if isinstance(sent, list | tuple) else None
+            content.record(span, content.OUTPUT_MESSAGES if found else Ctx.OUTPUT, found or outputs)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @dataclass
@@ -242,6 +260,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
                 if node.agent is not None:
                     node.span = node.agent.span
                     _make_current(node, node.agent.span, node.agent.run)
+                    _record_io(node.span, inputs, None)
                 return
             with self._lock:
                 parent_graph_node = self._nodes[node.parent].graph_node if node.parent in self._nodes else None
@@ -255,14 +274,17 @@ class GernasCallbackHandler(BaseCallbackHandler):
                 )
                 node.span = node.step.span
                 _make_current(node, node.step.span, self._run(node))
+                _record_io(node.span, inputs, None)
         except Exception:  # noqa: BLE001
             pass
 
-    def _end_chain(self, run_id: UUID, error: BaseException | None) -> None:
+    def _end_chain(self, run_id: UUID, error: BaseException | None, outputs: Any = None) -> None:
         node = self._pop(run_id)
         if node is None:
             return
         _release(node)
+        if error is None and outputs is not None and node.span is not None:
+            _record_io(node.span, None, outputs)
         control = _graph_control(error)
         if control is not None:
             # a pause or a hand-off is an expected outcome: the step ends OK, and a pause is
@@ -280,13 +302,15 @@ class GernasCallbackHandler(BaseCallbackHandler):
             pass
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
-        self._end_chain(run_id, None)
+        self._end_chain(run_id, None, outputs)
 
     def on_chain_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         self._end_chain(run_id, error)
 
     # ── model calls ──────────────────────────────────────────────────────────
-    def _llm_start(self, serialized: dict | None, run_id: UUID, parent_run_id: UUID | None, kwargs: dict) -> None:
+    def _llm_start(
+        self, serialized: dict | None, run_id: UUID, parent_run_id: UUID | None, kwargs: dict, sent: Any = None
+    ) -> None:
         node = self._register(run_id, parent_run_id, kwargs.get("metadata"))
         try:
             params = kwargs.get("invocation_params") or {}
@@ -297,6 +321,9 @@ class GernasCallbackHandler(BaseCallbackHandler):
             node.state.update(model=model, provider=provider)
             safe_set(span, Ctx.PROVIDER, provider)
             safe_set(span, Ctx.MODEL_ID, model)
+            if sent is not None and content.enabled():
+                found = content.messages(sent)
+                content.record(span, content.INPUT_MESSAGES if found else Ctx.INPUT, found or sent)
         except Exception:  # noqa: BLE001
             pass
 
@@ -309,12 +336,14 @@ class GernasCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
-        self._llm_start(serialized, run_id, parent_run_id, kwargs)
+        self._llm_start(serialized, run_id, parent_run_id, kwargs, prompts)
 
     def on_chat_model_start(
         self, serialized: dict | None, messages: list, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        self._llm_start(serialized, run_id, parent_run_id, kwargs)
+        # one conversation per call (LangChain passes a batch: a list of message lists)
+        batch = messages[0] if messages and isinstance(messages[0], list | tuple) else messages
+        self._llm_start(serialized, run_id, parent_run_id, kwargs, batch)
 
     def _end_llm(self, run_id: UUID, response: Any, error: BaseException | None) -> None:
         node = self._pop(run_id)
@@ -352,6 +381,8 @@ class GernasCallbackHandler(BaseCallbackHandler):
                     get_field(info, "finish_reason", "stop_reason")
                     or get_field(getattr(message, "response_metadata", None), "finish_reason", "stop_reason"),
                 )
+                if content.enabled():
+                    content.record_many(node.span, content.model_output(response))
             record(
                 Metric.LLM_CALLS,
                 {
@@ -397,6 +428,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
             safe_set(span, Ctx.TOOL_TYPE, "function")
             safe_set(span, Ctx.REQUEST_SIZE_BYTES, payload_size(payload))
             safe_set(span, Ctx.AUTHORIZATION_DECISION, "not_evaluated")
+            content.record(span, content.TOOL_ARGUMENTS, payload)
             run = self._run(node)
             if run is not None:
                 run.on_tool_call(str(name), fingerprint(payload))
@@ -411,6 +443,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
         safe_set(node.span, Ctx.AUTHORIZATION_DECISION, decision)
         if error is None:
             safe_set(node.span, Ctx.RESPONSE_SIZE_BYTES, payload_size(getattr(output, "content", output)))
+            content.record(node.span, content.TOOL_RESULT, getattr(output, "content", output))
         record(
             Metric.TOOL_CALLS,
             {
@@ -436,7 +469,8 @@ class GernasCallbackHandler(BaseCallbackHandler):
     ) -> None:
         node = self._register(run_id, parent_run_id, kwargs.get("metadata"))
         try:
-            self._open(node, SpanName.RETRIEVAL, SpanKind.CLIENT)
+            span = self._open(node, SpanName.RETRIEVAL, SpanKind.CLIENT)
+            content.record(span, Ctx.INPUT, query)
         except Exception:  # noqa: BLE001
             pass
 
@@ -451,6 +485,7 @@ class GernasCallbackHandler(BaseCallbackHandler):
             if count:
                 safe_set(node.span, Ctx.RANKING_SCORE, first_score(documents[0]))
                 safe_set(node.span, Ctx.SOURCE_ID, first_source(documents[0]))
+            content.record(node.span, Ctx.OUTPUT, documents)
         record(
             Metric.RETRIEVAL_CALLS,
             {Ctx.EXECUTION_STATUS: "error" if error else "ok", Ctx.EMPTY_RESULT: count == 0 if error is None else None},

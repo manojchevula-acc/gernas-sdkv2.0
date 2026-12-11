@@ -153,6 +153,7 @@ _SKIP_KEYS = frozenset(
         "result_list",
         "status_field",
         "sticky_context",
+        "capture_content",
         *_RETRIEVAL_FIELDS,
         *settings._RULE_KEYS,
         *_OUTCOME_KEYS,
@@ -328,6 +329,10 @@ def _build(fn: F, name: str, kind: str, values: Mapping[str, Any]) -> Callable[.
         return None
     status = _outcome_resolver(fn, values.get("execution_status"))
     category = _outcome_resolver(fn, values.get("error_category"))
+    if values.get("capture_content") is False:  # behaviour, from code: this function's content stays out
+        spec = getattr(wrapped, "__gernas_spec__", None)
+        if spec is not None:
+            spec.capture_content = False
     if static or from_args or from_result or status or category:
         spec = getattr(wrapped, "__gernas_spec__", None)
         if spec is None:

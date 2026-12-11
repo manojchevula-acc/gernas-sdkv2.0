@@ -250,7 +250,8 @@ KEYS: dict[str, dict[str, tuple[str, str, str]]] = {
         "document_status": (
             MAP,
             "$result.status",
-            "a parsed / rejected / failed status or valid: false, else ASSUMED parsed — a rejection would count as parsed",
+            "a parsed / rejected / failed status or valid: false, else ASSUMED parsed "
+            "— a rejection would count as parsed",
         ),
         "chunk_count": (OBSERVED, "$result.chunks", "chunk_count, else the length of chunks; else not recorded"),
         **_OBSERVED_OUTCOME,

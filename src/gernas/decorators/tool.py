@@ -2,7 +2,8 @@
 invocation count, latency, success/failure, authorization decision, payload size, dependency).
 
 MCP is a ``tool_type`` (Blueprint Fig. 1 "API & Tool Layer — APIs / MCP / Skills"), not a
-separate schema. Payloads are never captured; only their sizes. An authorization
+separate schema. Payloads are captured only with ``privacy.capture_content``
+(``gen_ai.tool.call.arguments`` / ``.result``, PII-scrubbed); otherwise only their sizes. An authorization
 denial is recorded as ``authorization_decision=deny`` and keeps span status OK.
 """
 
@@ -13,6 +14,7 @@ import re
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+from gernas import content
 from gernas._metrics import record
 from gernas.attributes import Ctx, Metric, SpanName
 from gernas.decorators._core import Call, Spec, resolve, wrap
@@ -77,6 +79,12 @@ class ToolSpec(Spec):
             authorization_decision,
         )
         self.failure_from = failure_from
+
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return {content.TOOL_ARGUMENTS: content.bound_input(call)}
+
+    def content_output(self, call: Call, result: Any) -> dict[str, Any]:
+        return {content.TOOL_RESULT: result}
 
     def start(self, span: Any, call: Call) -> None:
         tool_id = str(

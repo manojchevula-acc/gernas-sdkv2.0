@@ -612,3 +612,196 @@ async def test_cancelled_child_span_is_unset_not_ok(spans):
     span = spans(SpanName.TOOL)[0]
     assert span.status.status_code == StatusCode.UNSET
     assert attrs(span)[Ctx.EXECUTION_STATUS] == "cancelled" and attrs(span)[Ctx.ERROR_CATEGORY] == "cancelled"
+
+
+# ── content capture (privacy.capture_content) ────────────────────────────────
+
+import json  # noqa: E402
+
+from gernas import content, redaction  # noqa: E402
+from gernas.tracer import get_config  # noqa: E402
+
+PII = "mail jane@example.com, card 4111 1111 1111 1111, IBAN AE070331234567890123456, EID 784-1990-1234567-1"
+
+
+@pytest.fixture()
+def capture(monkeypatch):
+    """Content capture on for one test (the session config has it off, as in production)."""
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "capture_content", True)
+    monkeypatch.setattr(cfg, "max_content_chars", 8192)
+    monkeypatch.setattr(cfg, "mask_keys", ())
+    return cfg
+
+
+def _content_keys(span) -> set[str]:
+    return set(attrs(span)) & content.CONTENT_KEYS
+
+
+def _no_pii(text: str) -> None:
+    for raw in ("jane@example.com", "4111 1111 1111 1111", "AE070331234567890123456", "784-1990-1234567-1"):
+        assert raw not in text, raw
+
+
+def test_content_is_off_by_default(spans):
+    @gernas.trace("lookup", kind="tool", tool_type="api")
+    def lookup(query):
+        return {"answer": PII}
+
+    lookup(PII)
+    (span,) = spans(SpanName.TOOL)
+    assert not _content_keys(span)
+
+
+def test_a_tool_records_scrubbed_otel_arguments_and_result(spans, capture):
+    @gernas.trace("lookup", kind="tool", tool_type="api")
+    def lookup(query, password, headers):
+        return {"answer": PII, "account_number": "12345678901234"}
+
+    lookup(PII, password="hunter2", headers={"Authorization": "Bearer abc.def.ghi"})
+    a = attrs(spans(SpanName.TOOL)[0])
+    arguments = json.loads(a[content.TOOL_ARGUMENTS])
+    assert arguments["password"] == "[REDACTED]" and arguments["headers"]["Authorization"] == "[REDACTED]"
+    assert "[EMAIL]" in arguments["query"] and "[CARD]" in arguments["query"] and "[EMIRATES_ID]" in arguments["query"]
+    result = json.loads(a[content.TOOL_RESULT])
+    assert result["account_number"] == "[REDACTED]" and "[IBAN]" in result["answer"]
+    _no_pii(a[content.TOOL_ARGUMENTS] + a[content.TOOL_RESULT])
+    conformant(spans())
+
+
+def test_a_model_call_records_otel_input_and_output_messages(spans, capture):
+    @gernas.trace("chat", kind="llm", provider="openai")
+    def chat(messages, model="gpt-4o"):
+        return {
+            "model": "gpt-4o",
+            "choices": [{"message": {"role": "assistant", "content": "Call +971 50 123 4567"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+        }
+
+    chat([{"role": "system", "content": "You are helpful."}, {"role": "user", "content": PII}])
+    a = attrs(spans(SpanName.LLM)[0])
+    sent = json.loads(a[content.INPUT_MESSAGES])
+    assert [m["role"] for m in sent] == ["system", "user"]
+    assert sent[1]["parts"][0]["type"] == "text" and "[EMAIL]" in sent[1]["parts"][0]["content"]
+    answer = json.loads(a[content.OUTPUT_MESSAGES])
+    assert answer == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "Call [PHONE]"}], "finish_reason": "stop"}
+    ]
+    _no_pii(a[content.INPUT_MESSAGES])
+
+
+def test_a_streamed_model_call_records_the_whole_answer(spans, capture):
+    @gernas.trace("stream_chat", kind="llm", provider="openai")
+    def stream_chat(messages):
+        for text in ("Your card ", "4111 1111 1111 1111", " is fine"):
+            yield {"choices": [{"delta": {"content": text}}]}
+
+    list(stream_chat([{"role": "user", "content": "hi"}]))
+    answer = json.loads(attrs(spans(SpanName.LLM)[0])[content.OUTPUT_MESSAGES])
+    assert answer[0]["parts"][0]["content"] == "Your card [CARD] is fine"
+
+
+def test_other_spans_record_gernas_input_and_output(spans, capture):
+    @gernas.trace("handle", kind="use_case")
+    def handle(request, attachment):
+        return {"reply": PII}
+
+    handle({"question": PII, "iban": "AE070331234567890123456", "user_oid": "8f0c-raw"}, attachment=b"%PDF-1.7 ...")
+    a = attrs(spans(SpanName.USE_CASE)[0])
+    sent = json.loads(a[Ctx.INPUT])
+    assert sent["request"]["iban"] == "[REDACTED]" and "[EMAIL]" in sent["request"]["question"]
+    assert sent["request"]["user_oid"] == "[REDACTED]"  # a raw user id never leaves, only the HMAC token
+    assert sent["attachment"] == {"type": "blob", "size": 12}  # bytes are never copied
+    assert "[CARD]" in json.loads(a[Ctx.OUTPUT])["reply"]
+    _no_pii(a[Ctx.INPUT] + a[Ctx.OUTPUT])
+
+
+def test_extra_mask_keys_and_truncation_after_scrubbing(spans, capture, monkeypatch):
+    monkeypatch.setattr(capture, "mask_keys", ("customer_name",))
+    monkeypatch.setattr(capture, "max_content_chars", 120)
+
+    @gernas.trace("handle", kind="use_case")
+    def handle(customer_name, note):
+        return None
+
+    handle("Jane Doe", "x" * 80 + " 4111 1111 1111 1111 " + "y" * 200)
+    value = attrs(spans(SpanName.USE_CASE)[0])[Ctx.INPUT]
+    assert len(value) <= 120 and value.endswith(content.TRUNCATED)
+    assert "Jane Doe" not in value and "[REDACTED]" in value
+    assert "4111" not in value  # scrubbed before the cut: no half card survives
+
+
+def test_one_function_can_opt_out(spans, capture):
+    @gernas.trace("secret_tool", kind="tool", tool_type="api", capture_content=False)
+    def secret_tool(query):
+        return query
+
+    secret_tool("anything")
+    assert not _content_keys(spans(SpanName.TOOL)[0])
+
+
+def test_the_redaction_hook_still_drops_content(spans, capture):
+    redaction.set_redaction_hook(lambda key, value: redaction.DROP if key == Ctx.INPUT else value)
+    try:
+
+        @gernas.trace("handle", kind="use_case")
+        def handle(question):
+            return "ok"
+
+        handle("hello")
+    finally:
+        redaction.set_redaction_hook(None)
+    a = attrs(spans(SpanName.USE_CASE)[0])
+    assert Ctx.INPUT not in a and Ctx.OUTPUT in a
+
+
+def test_content_written_by_another_library_is_dropped_or_scrubbed(monkeypatch):
+    framework_value = json.dumps([{"role": "user", "content": PII, "metadata": {"token": "t-123"}}])
+    assert redaction.redact(content.INPUT_MESSAGES, framework_value) == (redaction.DROP, True)  # capture off
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "capture_content", True)
+    value, changed = redaction.redact(content.INPUT_MESSAGES, framework_value)
+    assert changed and "[EMAIL]" in value and '"token": "[REDACTED]"' in value
+    _no_pii(value)
+    # a list of strings on any other key is scrubbed item by item
+    items, changed = redaction.redact("framework.tags", ("ok", "jane@example.com"))
+    assert changed and items == ("ok", "[EMAIL]")
+
+
+def test_provider_request_shapes_are_normalised(capture):
+    from gernas.adapters.patching import _record_request
+
+    class Span:
+        def __init__(self):
+            self.attributes, self.end_time = {}, None
+
+        def set_attribute(self, key, value):
+            self.attributes[key] = value
+
+    anthropic = Span()
+    _record_request(anthropic, SpanName.LLM, {"system": "Be brief.", "messages": [{"role": "user", "content": [{"type": "text", "text": PII}]}]})
+    assert json.loads(anthropic.attributes[content.SYSTEM_INSTRUCTIONS]) == [{"type": "text", "content": "Be brief."}]
+    assert "[EMAIL]" in anthropic.attributes[content.INPUT_MESSAGES]
+    bedrock = Span()
+    body = json.dumps({"messages": [{"role": "user", "content": [{"text": "hi jane@example.com"}]}]}).encode()
+    _record_request(bedrock, SpanName.LLM, {"modelId": "m", "body": body})
+    assert json.loads(bedrock.attributes[content.INPUT_MESSAGES])[0]["parts"][0]["content"] == "hi [EMAIL]"
+
+
+def test_the_file_can_capture_one_field_instead_of_the_whole_call(spans, capture, tmp_path):
+    from gernas import settings
+
+    path = tmp_path / "gernas-telemetry.yaml"
+    path.write_text(
+        "schema_version: 1\nuse_cases:\n  ask:\n    input: $args.request.question\n    output: $result.answer\n",
+        encoding="utf-8",
+    )
+    with settings.use_catalogue(settings.load(path)):
+
+        @gernas.trace
+        def ask(request):
+            return {"answer": "mail jane@example.com", "internal": "not this"}
+
+        ask({"question": "card 4111 1111 1111 1111?", "account": "secret"})
+    a = attrs(spans(SpanName.USE_CASE)[0])
+    assert a[Ctx.INPUT] == "card [CARD]?" and a[Ctx.OUTPUT] == "mail [EMAIL]"

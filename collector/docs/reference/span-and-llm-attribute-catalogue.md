@@ -26,8 +26,12 @@ conventions; see the [GenAI semantic conventions](https://github.com/open-teleme
   to traces; its logs pipeline has only the explicit denylist and its metrics pipeline
   has neither privacy processor. Producers sending directly to the gateway bypass the
   node controls.
-* Do not put prompts, completions, tool arguments, secrets or personal data in
-  attributes, span names, status messages, links or log bodies. The allowlist is not a
+* Prompts, completions and tool arguments reach the Collector only from an SDK with
+  `privacy.capture_content: true`, under `gen_ai.system_instructions`,
+  `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.arguments`,
+  `gen_ai.tool.call.result`, `gernas.input` and `gernas.output`, already PII-scrubbed by the
+  SDK. Do not put secrets or personal data in any other attribute, span name, status
+  message, link or log body. The allowlist is not a
   comprehensive content scrubber: for example, the trace redaction processor does not
   walk span-link attributes, and the configured patterns cannot recognize every
   sensitive value. `redact_all_types` is not enabled, so do not assume non-string
@@ -226,16 +230,20 @@ conventions; see the [GenAI semantic conventions](https://github.com/open-teleme
 Both configurations explicitly delete these record-attribute keys and omit them from
 the allowlist:
 
-`enduser.id`, `gen_ai.completion`, `gen_ai.input.messages`, `gen_ai.output.messages`,
-`gen_ai.prompt`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`,
-`gen_ai.tool.call.result`, `gernas.user_id`.
+`enduser.id`, `gen_ai.completion`, `gen_ai.prompt`, `gernas.user_id`.
+
+The OTel GenAI content keys (`gen_ai.input.messages`, `gen_ai.output.messages`,
+`gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`) and
+`gernas.input` / `gernas.output` are allow-listed: the SDK writes them only with
+`privacy.capture_content`, scrubbed first, and the value patterns below mask them again. The
+Opik pipeline copies `gernas.input` / `gernas.output` to `input.value` / `output.value`.
 
 Where redaction runs, it also removes these non-allowlisted keys from the other
 attribute maps it processes. This does not cover span-link attributes or every
 unstructured field.
 
 The configured blocked-value patterns target certain Emirates ID, UAE IBAN, payment
-card, bearer-token and provider-key strings. They are patterns, not comprehensive
+card, bearer-token, provider-key, e-mail and UAE phone strings. They are patterns, not comprehensive
 detection of all personal data or secrets. The versioned redaction processor can add
 diagnostic attributes such as `redaction.redacted.count`, `redaction.masked.count` and
 `redaction.allowed.count`; these are processor-generated, not part of the 148

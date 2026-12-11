@@ -34,6 +34,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from gernas import content
 from gernas.attributes import Ctx, SpanName
 from gernas.run_state import current_run, error_category
 from gernas.tracer import get_config, get_tracer, safe_set
@@ -145,9 +146,19 @@ class Spec:
     #: ``execution_status`` / ``error_category`` overrides: ``callable(call, result) -> value``
     status_override: Any = None
     category_override: Any = None
+    #: ``@gernas.trace(capture_content=False)``: never capture this function's content
+    capture_content: Any = None
 
     def span_name(self, call: Call) -> str:
         return self.op
+
+    # content capture (privacy.capture_content) — what this kind records, as ``{key: value}``;
+    # the engine scrubs and writes it (gernas.content). Kinds with an OTel GenAI key override these.
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return {Ctx.INPUT: content.bound_input(call)}
+
+    def content_output(self, call: Call, result: Any) -> dict[str, Any]:
+        return {Ctx.OUTPUT: result}
 
     # lifecycle hooks — all guarded by the engine
     def start(self, span: Any, call: Call) -> None: ...
@@ -192,9 +203,33 @@ def _begin(spec: Spec, call: Call) -> tuple[Any, Any]:
     token = otel_context.attach(trace.set_span_in_context(span))
     stamp_context(span, spec.op)
     _guard(spec.start, span, call)
+    _guard(capture_input, spec, span, call)
     if spec.extras is not None:
         _guard(_stamp_start_extras, spec, span, call)
     return span, token
+
+
+def capture_input(spec: Spec, span: Any, call: Call) -> None:
+    if content.enabled(spec):
+        content.record_many(span, spec.content_input(call), spec)
+
+
+def capture_output(spec: Spec, span: Any, call: Call, result: Any) -> None:
+    if content.enabled(spec):
+        content.record_many(span, spec.content_output(call, result), spec)
+
+
+def _stream_result(call: Call) -> Any:
+    """What a completed stream produced, for content capture: the collected items."""
+    items = call.state.get("content_items")
+    return items if items is not None else call.state.get("last_item")
+
+
+def _collect(spec: Spec, call: Call, item: Any) -> None:
+    if content.enabled(spec):
+        items = call.state.setdefault("content_items", [])
+        if len(items) < 500:
+            items.append(item)
 
 
 def _stamp_start_extras(spec: Spec, span: Any, call: Call) -> None:
@@ -204,15 +239,23 @@ def _stamp_start_extras(spec: Spec, span: Any, call: Call) -> None:
         known[key] = resolve(resolver, call)
     call.state["overrides"] = known
     for key, value in known.items():
-        safe_set(span, key, value)
+        _stamp(spec, span, key, value)
 
 
 def _stamp_result_extras(spec: Spec, span: Any, call: Call, result: Any) -> None:
     """Config-file overrides, written last so they win over what the decorator inferred."""
     for key, value in call.state.get("overrides", {}).items():
-        safe_set(span, key, value)
+        _stamp(spec, span, key, value)
     for key, resolver in spec.extras[2]:
-        safe_set(span, key, resolve(resolver, call, result))
+        _stamp(spec, span, key, resolve(resolver, call, result))
+
+
+def _stamp(spec: Spec, span: Any, key: str, value: Any) -> None:
+    """One file override; ``input`` / ``output`` mappings are content: captured only when on, scrubbed."""
+    if key in content.CONTENT_KEYS:
+        content.record(span, key, value, spec)
+    else:
+        safe_set(span, key, value)
 
 
 _NO_RUN_CONTEXT = (SpanName.AGENT, SpanName.USE_CASE, SpanName.HTTP)
@@ -350,6 +393,7 @@ def settle(spec: Spec, span: Any, call: Call, result: Any) -> None:
     """A normal return: failure first, then the decorator's inference, then the overrides."""
     _guard(apply_failure, spec, span, call, result)
     _guard(spec.success, span, call, result)
+    _guard(capture_output, spec, span, call, result)
     if spec.extras is not None:
         _guard(_stamp_result_extras, spec, span, call, result)
 
@@ -507,6 +551,7 @@ def iterate_sync(spec: Spec, span: Any, call: Call, iterator: Any):
                 _guard(spec.deactivate, call, ctx_token)
                 otel_context.detach(token)
             _guard(spec.on_item, span, call, item, index)
+            _guard(_collect, spec, call, item)
             call.state["last_item"] = item
             index += 1
             yield item
@@ -523,6 +568,8 @@ def iterate_sync(spec: Spec, span: Any, call: Call, iterator: Any):
         if outcome == "completed":
             _guard(apply_failure, spec, span, call, call.state.get("last_item"))
         _guard(spec.on_stream_end, span, call, outcome)
+        if outcome == "completed":
+            _guard(capture_output, spec, span, call, _stream_result(call))
         if outcome == "completed" and spec.extras is not None:
             _guard(_stamp_result_extras, spec, span, call, call.state.get("last_item"))
         _end(spec, span, call, exc, None)
@@ -546,6 +593,7 @@ async def iterate_async(spec: Spec, span: Any, call: Call, iterator: Any):
                 _guard(spec.deactivate, call, ctx_token)
                 otel_context.detach(token)
             _guard(spec.on_item, span, call, item, index)
+            _guard(_collect, spec, call, item)
             call.state["last_item"] = item
             index += 1
             yield item
@@ -568,6 +616,8 @@ async def iterate_async(spec: Spec, span: Any, call: Call, iterator: Any):
         if outcome == "completed":
             _guard(apply_failure, spec, span, call, call.state.get("last_item"))
         _guard(spec.on_stream_end, span, call, outcome)
+        if outcome == "completed":
+            _guard(capture_output, spec, span, call, _stream_result(call))
         if outcome == "completed" and spec.extras is not None:
             _guard(_stamp_result_extras, spec, span, call, call.state.get("last_item"))
         _end(spec, span, call, exc, None)

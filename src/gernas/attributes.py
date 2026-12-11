@@ -156,6 +156,10 @@ class Ctx:
     HTTP_ROUTE = 'http.route'
     HTTP_STATUS_CODE = 'http.response.status_code'
 
+    # -- content
+    INPUT = 'gernas.input'
+    OUTPUT = 'gernas.output'
+
 
 class SpanName:
     """Span names (one per GERNAS operation)."""
@@ -347,6 +351,8 @@ REGISTRY: dict[str, FieldSpec] = {
     'http.request.method': FieldSpec('http.request.method', 'sdk', 'string', 'conditional', 'public', 'bounded', 'keep', ()),
     'http.route': FieldSpec('http.route', 'sdk', 'string', 'conditional', 'public', 'bounded', 'keep', ()),
     'http.response.status_code': FieldSpec('http.response.status_code', 'sdk', 'int', 'conditional', 'public', 'bounded', 'keep', ()),
+    'gernas.input': FieldSpec('gernas.input', 'content', 'string', 'never', 'confidential', 'unbounded', 'keep', ()),
+    'gernas.output': FieldSpec('gernas.output', 'content', 'string', 'never', 'confidential', 'unbounded', 'keep', ()),
 }
 ENVELOPE: tuple[str, ...] = (Ctx.BUSINESS_DOMAIN, Ctx.USE_CASE_ID, Ctx.APPLICATION_ID, Ctx.ENVIRONMENT, Ctx.OPERATION, Ctx.EXECUTION_STATUS,)
 RUN_CONTEXT: tuple[str, ...] = (Ctx.AGENT_ID, Ctx.AGENT_RUN_ID,)
@@ -375,21 +381,21 @@ REQUIRED_ATTRIBUTES: dict[str, tuple[str, ...]] = {
 
 # operation -> attributes a span of that operation may carry when supplied
 OPTIONAL_ATTRIBUTES: dict[str, tuple[str, ...]] = {
-    SpanName.USE_CASE: (Ctx.CHANNEL, Ctx.REQUEST_TYPE, Ctx.BUSINESS_OUTCOME,),
-    SpanName.AGENT: (Ctx.FRAMEWORK, Ctx.LOOP_DETECTED, Ctx.LOOP_REPEAT_COUNT, Ctx.MAX_STEP_VIOLATION, Ctx.PARENT_RUN_ID, Ctx.DELEGATION_PATH,),
-    SpanName.STEP: (Ctx.PLAN_ID, Ctx.PLAN_STEP_COUNT,),
-    SpanName.PLANNING: (Ctx.PLAN_STEP_COUNT,),
-    SpanName.DELEGATION: (),
-    SpanName.LLM: (Ctx.DEPLOYMENT_ID, Ctx.MODEL_VERSION, Ctx.PROMPT_TEMPLATE_ID, Ctx.PROMPT_VERSION, Ctx.TOKEN_INPUT, Ctx.TOKEN_OUTPUT, Ctx.TOKEN_CACHED, Ctx.ESTIMATED_COST, Ctx.STOP_REASON, Ctx.ERROR_CATEGORY, Ctx.FALLBACK_USED, Ctx.TTFT_MS, Ctx.TOKENS_PER_SECOND,),
-    SpanName.EMBEDDING: (Ctx.DEPLOYMENT_ID, Ctx.TOKEN_INPUT, Ctx.TOKEN_CACHED, Ctx.ESTIMATED_COST,),
-    SpanName.TOOL: (Ctx.TOOL_VERSION, Ctx.API_OPERATION, Ctx.DEPENDENCY, Ctx.REQUEST_SIZE_BYTES, Ctx.RESPONSE_SIZE_BYTES,),
-    SpanName.RETRIEVAL: (Ctx.INDEX_ID, Ctx.KNOWLEDGE_DOMAIN, Ctx.SOURCE_ID, Ctx.RETRIEVAL_STRATEGY, Ctx.TOP_K, Ctx.RANKING_SCORE, Ctx.QUERY_REWRITTEN, Ctx.AUTHORIZATION_DECISION, Ctx.DOCUMENT_VERSION,),
-    SpanName.MEMORY: (Ctx.MEMORY_HIT, Ctx.MEMORY_SIZE_BYTES, Ctx.MEMORY_STALE,),
-    SpanName.GUARDRAIL: (Ctx.POLICY_TRIGGERED, Ctx.RISK_CLASSIFICATION, Ctx.RISK_LEVEL,),
-    SpanName.CONTENT_SAFETY: (Ctx.POLICY_DECISION, Ctx.RISK_LEVEL,),
-    SpanName.DOCUMENT: (Ctx.CHUNK_COUNT, Ctx.ERROR_CATEGORY,),
+    SpanName.USE_CASE: (Ctx.CHANNEL, Ctx.REQUEST_TYPE, Ctx.BUSINESS_OUTCOME, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.AGENT: (Ctx.FRAMEWORK, Ctx.LOOP_DETECTED, Ctx.LOOP_REPEAT_COUNT, Ctx.MAX_STEP_VIOLATION, Ctx.PARENT_RUN_ID, Ctx.DELEGATION_PATH, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.STEP: (Ctx.PLAN_ID, Ctx.PLAN_STEP_COUNT, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.PLANNING: (Ctx.PLAN_STEP_COUNT, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.DELEGATION: (Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.LLM: (Ctx.DEPLOYMENT_ID, Ctx.MODEL_VERSION, Ctx.PROMPT_TEMPLATE_ID, Ctx.PROMPT_VERSION, Ctx.TOKEN_INPUT, Ctx.TOKEN_OUTPUT, Ctx.TOKEN_CACHED, Ctx.ESTIMATED_COST, Ctx.STOP_REASON, Ctx.ERROR_CATEGORY, Ctx.FALLBACK_USED, Ctx.TTFT_MS, Ctx.TOKENS_PER_SECOND, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.EMBEDDING: (Ctx.DEPLOYMENT_ID, Ctx.TOKEN_INPUT, Ctx.TOKEN_CACHED, Ctx.ESTIMATED_COST, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.TOOL: (Ctx.TOOL_VERSION, Ctx.API_OPERATION, Ctx.DEPENDENCY, Ctx.REQUEST_SIZE_BYTES, Ctx.RESPONSE_SIZE_BYTES, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.RETRIEVAL: (Ctx.INDEX_ID, Ctx.KNOWLEDGE_DOMAIN, Ctx.SOURCE_ID, Ctx.RETRIEVAL_STRATEGY, Ctx.TOP_K, Ctx.RANKING_SCORE, Ctx.QUERY_REWRITTEN, Ctx.AUTHORIZATION_DECISION, Ctx.DOCUMENT_VERSION, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.MEMORY: (Ctx.MEMORY_HIT, Ctx.MEMORY_SIZE_BYTES, Ctx.MEMORY_STALE, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.GUARDRAIL: (Ctx.POLICY_TRIGGERED, Ctx.RISK_CLASSIFICATION, Ctx.RISK_LEVEL, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.CONTENT_SAFETY: (Ctx.POLICY_DECISION, Ctx.RISK_LEVEL, Ctx.INPUT, Ctx.OUTPUT,),
+    SpanName.DOCUMENT: (Ctx.CHUNK_COUNT, Ctx.ERROR_CATEGORY, Ctx.INPUT, Ctx.OUTPUT,),
     SpanName.EVALUATION: (Ctx.EVALUATION_PASSED, Ctx.EVALUATOR,),
-    SpanName.HITL: (Ctx.HITL_APPROVER_ROLE, Ctx.ERROR_CATEGORY,),
+    SpanName.HITL: (Ctx.HITL_APPROVER_ROLE, Ctx.ERROR_CATEGORY, Ctx.INPUT, Ctx.OUTPUT,),
     SpanName.HTTP: (Ctx.CHANNEL, Ctx.ERROR_CATEGORY,),
 }
 
@@ -413,4 +419,4 @@ SPAN_KINDS: dict[str, str] = {
 }
 
 # keys that must never be emitted (SDK redaction + Collector deletion)
-DENYLIST: frozenset[str] = frozenset(['enduser.id', 'gen_ai.completion', 'gen_ai.input.messages', 'gen_ai.output.messages', 'gen_ai.prompt', 'gen_ai.system_instructions', 'gen_ai.tool.call.arguments', 'gen_ai.tool.call.result', 'gernas.user_id'])
+DENYLIST: frozenset[str] = frozenset(['enduser.id', 'gen_ai.completion', 'gen_ai.prompt', 'gernas.user_id'])

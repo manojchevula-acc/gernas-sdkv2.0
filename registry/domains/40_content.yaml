@@ -1,0 +1,7 @@
+domain: content
+blueprint: false        # recorded only when privacy.capture_content is on; always PII-scrubbed first
+owner: GERNAS telemetry pod
+brief: Scrubbed input and output of a span that has no OTel GenAI content key (use case, retrieval, memory, document, guardrail, step, plan, hand-off, approval). LLM, agent and tool content uses the OTel GenAI keys gen_ai.input.messages / gen_ai.output.messages / gen_ai.tool.call.arguments / gen_ai.tool.call.result.
+fields:
+  - {name: INPUT, key: gernas.input, type: string, required: never, sensitivity: confidential, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-044, brief: "Scrubbed, truncated JSON of the span's input (arguments or $args mapping); only with privacy.capture_content", example: "{\"question\": \"Which card suits [EMAIL]?\"}"}
+  - {name: OUTPUT, key: gernas.output, type: string, required: never, sensitivity: confidential, cardinality: unbounded, rollup: false, action: keep, source: GERNAS-REQ-044, brief: "Scrubbed, truncated JSON of the span's output (return value or $result mapping); only with privacy.capture_content", example: "{\"answer\": \"Gold card\"}"}

@@ -376,11 +376,16 @@ C1 = Aspect("c1", "C. Data", "C1. What data is collected", "Exactly what is stor
       "", code("tools:\n  appian_callback_post:                          # tool_id: the entry name\n    tool_type: api                               # a fact, from the file\n    api_operation: {from_arg: url}               # per call, from an argument\n    failed_when: {field: status_code, gte: 500}  # per call, from the result", "yaml")),
 ])
 
-C2 = Aspect("c2", "C. Data", "C2. What is never collected", "The content that never leaves the app.", [
+C2 = Aspect("c2", "C. Data", "C2. What is collected about content", "Content is off by default; when on, it is scrubbed.", [
     Q("Are prompts, model answers, documents or payloads ever collected?",
-      "No. The SDK never reads them; only sizes, counts and ids are written.",
-      "<p>The decorators record facts <i>about</i> the call. Payload size is computed, the payload itself is not stored.</p>",
-      table(["Never collected", "Stored instead"], [
+      "Not by default. Only with <code>privacy.capture_content: true</code> — and then always PII-scrubbed first.",
+      "<p>By default the decorators record facts <i>about</i> the call: payload size, not the payload. With "
+      "<code>privacy.capture_content: true</code> (prod needs CISO / Data Governance sign-off) they also record the "
+      "content under the OTel GenAI keys (<code>gen_ai.input.messages</code>, <code>gen_ai.output.messages</code>, "
+      "<code>gen_ai.system_instructions</code>, <code>gen_ai.tool.call.arguments</code> / <code>.result</code>) and "
+      "<code>gernas.input</code> / <code>gernas.output</code> — after masking sensitive field names and PII patterns, "
+      "truncated to <code>max_content_chars</code>.</p>",
+      table(["Default (capture off)", "Stored instead"], [
           ["the LC text sent to gpt-41", c("token_input=1830")],
           ["the JSON posted to Appian", c("request_size_bytes=57")],
           ["the trade-rule query and retrieved text", c("result_count=2, source_id=UCP600-14d")],
@@ -388,7 +393,7 @@ C2 = Aspect("c2", "C. Data", "C2. What is never collected", "The content that ne
           ["user u123", c("tokenized_user_id=93bc…")],
       ]), where=c("src/gernas/decorators/")),
     Q("Could a developer or a framework accidentally send a prompt?",
-      "It would be removed twice: by the SDK's denylist and again by the Collector, which also drops every field not on its allow-list.",
+      "With capture off, content keys are dropped by the SDK. With it on, they are scrubbed — whoever wrote them; legacy gen_ai.prompt / gen_ai.completion are always removed, by the SDK and again by the Collector.",
       f"<p>Denylisted keys (generated): {denylist_list()}.</p><p>The gateway keeps only {len(ALLOWED_KEYS)} allow-listed attribute names; anything else is deleted.</p>",
       code('span.set_attribute("gen_ai.prompt", "Check LC 123 for ...")   # e.g. a framework with content capture on\n# SDK:       key on denylist -> dropped, gernas.redaction_applied=true\n# Collector: attributes/pdpl deletes it again; not on the allow-list anyway', "text"),
       where=c("registry/denylist.yaml") + ", " + c("collector/otel-collector-config.yaml")),
@@ -442,7 +447,7 @@ D1 = Aspect("d1", "D. Privacy and security", "D1. PII / PCI redaction &mdash; wh
       see("card 4111 1111 1111 1111   ->  card [CARD]          (SDK, Luhn-valid)\n4111111111111112            ->  kept by SDK (not Luhn-valid) -> [ACCOUNT_NUMBER]\nany 13–19 digit run         ->  masked at the Collector", "What happens")),
     Q("What is <i>not</i> detected by patterns?",
       "Names, addresses and other free text without a fixed shape.",
-      "<p>This risk is handled by design: the SDK does not record free text from prompts, documents or payloads at all; only ids, enums, counts and sizes. Free text only appears in error messages and forwarded log lines, which are scrubbed, length-limited, and pass the Collector's allow-list.</p>",
+      "<p>This risk is handled by design: by default the SDK records no free text from prompts, documents or payloads; only ids, enums, counts and sizes. With <code>privacy.capture_content</code> on, content is PII-scrubbed and field-name-masked by the SDK, truncated, and masked again by the Collector. Error messages and forwarded log lines are scrubbed and length-limited too.</p>",
       code('raise ValueError("Ahmed Al Mansouri from Dubai Marina rejected")\n# -> exception.message keeps the name: no pattern for names\n# mitigation: do not put customer data in exception messages; use set_redaction_hook for extra rules', "text"),
       status="partial"),
     Q("Can a use case add its own redaction rule?",
@@ -1046,7 +1051,7 @@ H1.questions += [
       "Yes: provider, model, batch size, tokens and cost.",
       "", see("embedding.create  provider=azure_openai  model_id=text-embedding-ada-002  batch_size=1")),
     Q("Can we see which prompt template version was used?",
-      "Yes, if the entry sets <code>prompt_template_id</code> / <code>prompt_version</code>. The prompt text itself is never stored.",
+      "Yes, if the entry sets <code>prompt_template_id</code> / <code>prompt_version</code>. The prompt text itself is stored only with <code>privacy.capture_content</code>, PII-scrubbed (<code>gen_ai.input.messages</code>).",
       "", code("llms:\n  lc_summary_model:\n    provider: azure_openai\n    prompt_template_id: lc-summary\n    prompt_version: \"3\"", "yaml", validate=True)),
 ]
 H2.questions += [
@@ -1073,7 +1078,7 @@ ASPECTS = [A1, A2, A3, B1, B2, B3, B4, C1, C2, C3, C4, D1, D2, D3, D4, D5, D6, E
 TOP10 = [
     ("What is it and why do we need it?", "One standard, privacy-safe record of every AI request, so cost, quality, reliability and risk can be measured the same way for every use case.", "a1-1"),
     ("What does a team have to do?", "Write one YAML file and add one decorator per important function. lc-workability: 25 functions, about half a day.", "g1-1"),
-    ("Do we collect customer data or prompts?", "No. Only ids, counts, sizes and decisions. Prompts and payloads are blocked in the SDK and again in the Collector.", "c2-1"),
+    ("Do we collect customer data or prompts?", "Not by default: only ids, counts, sizes and decisions. With privacy.capture_content on, prompts and payloads are recorded PII-scrubbed, and masked again in the Collector.", "c2-1"),
     ("How is PII / PCI protected?", "Five layers: by design, HMAC user token, scrubbing of every value, scrubbing of errors / logs, and the Collector's denylist, allow-list and masks.", "d2-1"),
     ("Can it break or slow our applications?", "No. Telemetry failures never reach the app; overhead is under 1 ms per span (measured).", "d5-2"),
     ("Is it standard and vendor neutral?", "Yes &mdash; OpenTelemetry. Backends can change without touching apps.", "a2-3"),

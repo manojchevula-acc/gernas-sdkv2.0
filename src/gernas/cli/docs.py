@@ -265,7 +265,8 @@ def render(key: str) -> str:
     out = [f"== {guide.label} ==", "", "1. Import", f"    {guide.imports}", "", "2. What to use", f"    {guide.use}"]
     out += ["", "3. Where it goes", *(f"    {line}" for line in guide.where)]
     out += ["", "4. Example", *indent(guide.example)]
-    out += ["", "5. gernas-telemetry.yaml (next to your code; Initialise writes the first part for you)", *indent(yaml_for(key))]
+    heading = "5. gernas-telemetry.yaml (next to your code; Initialise writes the first part for you)"
+    out += ["", heading, *indent(yaml_for(key))]
     if key == "python":
         out += ["", "    section          span                put a function here when it is …"]
         out += [f"    {section:<16} {span:<19} {what}" for section, span, what in KINDS]

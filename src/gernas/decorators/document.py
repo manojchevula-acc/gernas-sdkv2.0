@@ -4,7 +4,8 @@ received / parsed / rejected, OCR latency, chunk count, parsing failures).
 One ``document.process`` span per received document; ``gernas.documents`` counts them by
 type and status, ``gernas.document.chunks`` records the chunk count. Extraction / OCR
 latency is the ``agent.step`` with ``step_type="document_extraction"`` inside it. Document
-content, file names and paths are never recorded.
+content, file names and paths are not recorded — with ``privacy.capture_content`` the call's
+arguments and result are (``gernas.input`` / ``gernas.output``, PII-scrubbed, bytes as sizes).
 
 Pipelines that catch their own errors and return a result object report the outcome
 through ``outcome_from(result) -> "parsed" | "rejected" | "failed"``; an exception is

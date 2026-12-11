@@ -91,6 +91,7 @@ _TOP_LEVEL = {
     "infrastructure",
     "export",
     "runtime",
+    "privacy",
     "names",
     "auto",
     "request",
@@ -250,6 +251,7 @@ class Catalogue:
     infrastructure: Mapping[str, Any] = field(default_factory=dict)
     export: Mapping[str, Any] = field(default_factory=dict)
     runtime: Mapping[str, Any] = field(default_factory=dict)
+    privacy: Mapping[str, Any] = field(default_factory=dict)
     auto: Mapping[str, Any] = field(default_factory=dict)
     names_registry: str = ""
     entrypoints: tuple[str, ...] = ()
@@ -380,9 +382,14 @@ def legacy_keys(kind: str) -> set[str]:
     )
 
 
+#: content mappings accepted on every entry that records a span (used only with privacy.capture_content)
+CONTENT_ENTRY_KEYS = ("input", "output")
+
+
 def allowed_keys(kind: str) -> set[str]:
     """Every span attribute a config entry of *kind* may set (gernas.keys), plus request context."""
-    return set(vocabulary.KEYS.get(kind, {})) | set(ATTRIBUTE_CONTEXT_KEYS)
+    content = set(CONTENT_ENTRY_KEYS) if kind in KIND_OPERATION and kind != "context" else set()
+    return set(vocabulary.KEYS.get(kind, {})) | set(ATTRIBUTE_CONTEXT_KEYS) | content
 
 
 #: short names of attributes only the SDK writes (measured, generated or from application:)
@@ -617,7 +624,7 @@ def load(
 
     data = _resolve_vars(dict(raw), env, errors, "")
 
-    for section in ("application", "infrastructure", "export", "runtime"):
+    for section in ("application", "infrastructure", "export", "runtime", "privacy"):
         values = data.get(section)
         if values is None:
             continue
@@ -722,6 +729,7 @@ def load(
         infrastructure=dict(data.get("infrastructure") or {}),
         export=dict(data.get("export") or {}),
         runtime=dict(data.get("runtime") or {}),
+        privacy=dict(data.get("privacy") or {}),
         auto=auto,
         names_registry=str(names_registry or ""),
         entrypoints=tuple(str(e) for e in entrypoints),
@@ -770,6 +778,11 @@ _SECTION_TO_ENV: dict[str, dict[str, str]] = {
         "loop_threshold": "GERNAS_LOOP_THRESHOLD",
         "rate_card_path": "GERNAS_RATE_CARD_PATH",
     },
+    "privacy": {
+        "capture_content": "GERNAS_CAPTURE_CONTENT",
+        "max_content_chars": "GERNAS_MAX_CONTENT_CHARS",
+        "mask_keys": "GERNAS_MASK_KEYS",
+    },
 }
 
 
@@ -780,6 +793,10 @@ def environment(catalogue: Catalogue, environ: Mapping[str, str] | None = None) 
         values = getattr(catalogue, section)
         for key, variable in mapping.items():
             value = values.get(key)
+            if isinstance(value, (list, tuple)):
+                value = ",".join(str(v) for v in value)
+            elif isinstance(value, bool):
+                value = "true" if value else "false"
             if value is not None and value != "":
                 env[variable] = str(value)
     env.update({k: v for k, v in (os.environ if environ is None else environ).items() if k.startswith("GERNAS_")})
@@ -933,6 +950,7 @@ def describe(path: str | os.PathLike[str]) -> dict[str, Any]:
         "infrastructure": {k: effective.get(v, "") for k, v in _SECTION_TO_ENV["infrastructure"].items()},
         "export": {k: effective.get(v, "") for k, v in _SECTION_TO_ENV["export"].items()},
         "runtime": {k: effective.get(v, "") for k, v in _SECTION_TO_ENV["runtime"].items()},
+        "privacy": {k: effective.get(v, "") for k, v in _SECTION_TO_ENV["privacy"].items()},
         "names_registry": catalogue.names_registry or "(not set — names are not checked)",
         "entrypoints": list(catalogue.entrypoints),
         "components": {

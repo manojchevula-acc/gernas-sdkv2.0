@@ -376,3 +376,16 @@ def test_no_tracked_file_mentions_the_old_config_name():
             continue
         found += [f"{name}:{n}" for n, line in enumerate(lines, 1) if old.search(line)]
     assert not found, "use gernas-telemetry.yaml (settings.DEFAULT_CONFIG_FILE): " + ", ".join(found)
+
+
+def test_the_privacy_section_switches_content_capture(tmp_path, monkeypatch):
+    monkeypatch.delenv("GERNAS_CAPTURE_CONTENT", raising=False)
+    text = BASE + "privacy:\n  capture_content: true\n  max_content_chars: 4096\n  mask_keys: [customer_name, mobile]\n"
+    catalogue = settings.load(write(tmp_path, text))
+    env = settings.environment(catalogue, environ={})
+    cfg = gernas.GernasConfig.from_env(environ=env)
+    assert cfg.capture_content is True and cfg.max_content_chars == 4096
+    assert cfg.mask_keys == ("customer_name", "mobile")
+    # the environment wins over the file, and the default is off
+    assert gernas.GernasConfig.from_env(environ={**env, "GERNAS_CAPTURE_CONTENT": "false"}).capture_content is False
+    assert gernas.GernasConfig.from_env(environ=settings.environment(settings.load(write(tmp_path, BASE)), environ={})).capture_content is False

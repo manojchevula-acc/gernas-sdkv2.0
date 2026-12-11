@@ -111,6 +111,12 @@ class GernasConfig:
     opik_site_url: str = ""
     opik_workspace_name: str = ""
     opik_project_name: str = ""
+    # Content capture (privacy: in gernas-telemetry.yaml) — off by default. When on, prompts, inputs
+    # and outputs are written to spans, always PII-scrubbed and truncated first (gernas.content).
+    capture_content: bool = False
+    max_content_chars: int = 8192
+    #: extra field names whose values are always masked in captured content
+    mask_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         missing = [env for attr, env in _REQUIRED.items() if not str(getattr(self, attr) or "").strip()]
@@ -155,6 +161,8 @@ class GernasConfig:
                 )
         if not 0.0 <= self.sampling_rate <= 1.0:
             raise GernasConfigError("GERNAS_SAMPLING_RATE must be between 0.0 and 1.0")
+        if self.max_content_chars < 64:
+            raise GernasConfigError("GERNAS_MAX_CONTENT_CHARS must be at least 64")
         if not self.agent_version:
             self.agent_version = self.service_version
 
@@ -205,6 +213,9 @@ class GernasConfig:
             opik_site_url=(env.get("OPIK_SITE_URL") or "").strip().rstrip("/"),
             opik_workspace_name=(env.get("OPIK_WORKSPACE_NAME") or "").strip(),
             opik_project_name=(env.get("OPIK_PROJECT_NAME") or "").strip(),
+            capture_content=(env.get("GERNAS_CAPTURE_CONTENT") or "false").strip().lower() == "true",
+            max_content_chars=_num(env, "GERNAS_MAX_CONTENT_CHARS", 8192, int),
+            mask_keys=tuple(p.strip() for p in (env.get("GERNAS_MASK_KEYS") or "").split(",") if p.strip()),
         )
 
     @property

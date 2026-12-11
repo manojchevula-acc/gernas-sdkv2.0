@@ -5,7 +5,8 @@ One ``llm.call`` span per model call, streaming or not. Generator and
 async-generator functions (or ``stream=True`` for functions returning an iterator)
 add TTFT and tokens/second. Usage is read duck-typed from OpenAI / Azure OpenAI,
 Anthropic, Microsoft Agent Framework, LangChain and raw JSON responses. Prompt and
-completion text are never recorded.
+completion text are recorded only with ``privacy.capture_content`` — as ``gen_ai.input.messages`` /
+``gen_ai.output.messages``, PII-scrubbed (:mod:`gernas.content`).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any, TypeVar
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
+from gernas import content
 from gernas._metrics import observe, record
 from gernas.attributes import Ctx, Metric, SpanName
 from gernas.cost import estimate_cost
@@ -171,6 +173,12 @@ class _ModelSpec(Spec):
 
 
 class LLMSpec(_ModelSpec):
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return content.model_input(call)
+
+    def content_output(self, call: Call, result: Any) -> dict[str, Any]:
+        return content.model_output(result)
+
     op = SpanName.LLM
 
     def __init__(
@@ -309,6 +317,9 @@ def _wrap_returning_iterator(fn: Callable[..., Any], spec: LLMSpec) -> Callable[
 
 
 class EmbeddingSpec(_ModelSpec):
+    def content_output(self, call: Call, result: Any) -> dict[str, Any]:
+        return {}  # vectors are not content
+
     op = SpanName.EMBEDDING
 
     def __init__(

@@ -16,7 +16,7 @@ HELP = (
     "  gernas check [dir]     check the code and gernas-telemetry.yaml together; exit 1 on errors (CI gate)\n"
     "  gernas docs [name]     how to instrument one framework:\n"
     "                         langgraph | langchain | agent_framework | fastapi | servicebus | python\n"
-    "  gernas schema [dir]    write gernas.schema.json: completion and live checks of gernas-telemetry.yaml in the editor"
+    "  gernas schema [dir]    write gernas.schema.json: editor completion and live checks of the config"
 )
 
 

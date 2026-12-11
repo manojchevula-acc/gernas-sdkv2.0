@@ -63,12 +63,35 @@ def _entry_schema(kind: str) -> dict[str, Any]:
                 "anyOf": [_SCALAR, {"$ref": "#/definitions/from_arg"}],
                 "description": "Request context, bound for the rest of the request.",
             }
+    if kind != "context":
+        for key in settings.CONTENT_ENTRY_KEYS:
+            properties[key] = {
+                "anyOf": [_SCALAR, {"$ref": "#/definitions/dynamic"}],
+                "description": f"Only with privacy.capture_content: the {key} to capture instead of the whole call "
+                f"(PII-scrubbed, written as gernas.{key}).",
+            }
     for key in sorted(settings.legacy_keys(kind)):
         properties[key] = {"deprecated": True, "description": f"Deprecated — {keys.REMOVED[key]}"}
     schema: dict[str, Any] = {"type": ["object", "null"], "additionalProperties": False, "properties": properties}
     if keys.required(kind):
         schema["required"] = list(keys.required(kind))
     return schema
+
+
+def _privacy() -> dict[str, Any]:
+    """``privacy:`` — content capture; ``mask_keys`` is a list of field names."""
+    out = _flat(
+        settings._SECTION_TO_ENV["privacy"],
+        {
+            "capture_content": "true: prompts / inputs / outputs on spans, PII-scrubbed first. Off by default.",
+            "max_content_chars": "Per attribute, after scrubbing (default 8192).",
+        },
+    )
+    out["properties"]["mask_keys"] = {
+        "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}],
+        "description": "Extra field names whose values are always masked in captured content.",
+    }
+    return out
 
 
 def _flat(names: Any, descriptions: dict[str, str] | None = None, required: list[str] | None = None) -> dict:
@@ -133,6 +156,7 @@ def build_schema() -> dict[str, Any]:
             "infrastructure": _flat(settings._SECTION_TO_ENV["infrastructure"]),
             "export": _flat(settings._SECTION_TO_ENV["export"]),
             "runtime": _flat(settings._SECTION_TO_ENV["runtime"]),
+            "privacy": _privacy(),
             "auto": auto,
             "request": _flat(sorted(settings._REQUEST_KEYS)),
             "evaluation": _flat(sorted(settings._EVALUATION_KEYS)),

@@ -169,6 +169,25 @@ runtime:
   rate_card_path: ${GERNAS_RATE_CARD_PATH:-}
 
 # ───────────────────────────────────────────────────────────────────────────────
+#  PRIVACY — content capture. OFF by default: spans carry ids, counts and sizes only.
+# ───────────────────────────────────────────────────────────────────────────────
+#  capture_content    true: prompts, inputs and outputs are written to spans — always
+#                     PII-scrubbed first (secrets, Emirates ID, IBAN, cards, email, phone,
+#                     account numbers) and values under sensitive field names masked.
+#                     LLM / agent: gen_ai.system_instructions, gen_ai.input.messages,
+#                     gen_ai.output.messages. Tool: gen_ai.tool.call.arguments / .result.
+#                     Every other span: gernas.input / gernas.output.
+#                     Needs CISO / Data Governance sign-off before it is switched on in prod.
+#  max_content_chars  per attribute, after scrubbing (default 8192)
+#  mask_keys          extra field names whose values are always [REDACTED], e.g. [customer_name]
+#  One function out:  @gernas.trace(capture_content=False)
+#  One field only:    input: $args.request.question / output: $result.answer on an entry
+privacy:
+  capture_content: ${GERNAS_CAPTURE_CONTENT:-false}
+  max_content_chars: ${GERNAS_MAX_CONTENT_CHARS:-8192}
+  mask_keys: []
+
+# ───────────────────────────────────────────────────────────────────────────────
 #  AUTO — what the SDK does with no entry. All on by default; this block switches it off.
 # ───────────────────────────────────────────────────────────────────────────────
 #  init           start the SDK from this file on the first traced call
@@ -329,6 +348,7 @@ def _section(section: str) -> list[str]:
         for key, (key_tier, _example, sdk) in table.items():
             if key_tier == tier:
                 out.append(f"#  {key:<{width}} {keys.LABELS[tier]:<{column}} {sdk}")
+    out.append("#  input / output     only with privacy.capture_content: what to capture instead of the whole call")
     out += ["#", "#  EXAMPLE:"] + [f"#    {line}" for line in _EXAMPLES[section]]
     out.append(f"{section}: {{}}")
     return out

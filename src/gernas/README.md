@@ -187,9 +187,17 @@ adds HTTP request spans for FastAPI apps, and flushes when the process exits.
 
 - **Collected:** ids (use case, agent, tool, model, run), types, durations, status, error
   category, token counts, cost, result counts, scores, decisions, payload **sizes**.
-- **Never:** prompts, answers, payloads, query text, document content, raw user ids, secrets.
-  User ids become an HMAC token; free text is PII-scrubbed (cards, IBAN, Emirates ID, e-mail,
-  phone…); the Collector removes and masks again before ADX / Opik.
+- **Only with `privacy.capture_content: true`** (off by default): prompts, answers, tool
+  arguments / results, queries, inputs and outputs — under the OTel GenAI keys
+  (`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`,
+  `gen_ai.tool.call.arguments` / `.result`) or `gernas.input` / `gernas.output`. Always
+  PII-scrubbed first (cards, IBAN, Emirates ID, e-mail, phone, secrets…), values under sensitive
+  field names masked (`password`, `iban`, `token`, … plus `privacy.mask_keys`), binary data
+  replaced by its size, truncated to `max_content_chars`. One function out:
+  `@gernas.trace(capture_content=False)`. Switching it on in prod needs CISO / Data Governance
+  sign-off.
+- **Never:** raw user ids, secrets. User ids become an HMAC token; free text is PII-scrubbed;
+  the Collector masks again before ADX / Opik.
 
 ## Something wrong?
 

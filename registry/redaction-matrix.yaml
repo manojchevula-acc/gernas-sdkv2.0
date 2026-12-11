@@ -638,6 +638,18 @@ fields:
   action: keep
   cardinality: bounded
   collector_rule: redaction allow-list + value patterns
+- field: gernas.input
+  domain: content
+  sensitivity: confidential
+  action: keep
+  cardinality: unbounded
+  collector_rule: redaction allow-list + value patterns
+- field: gernas.output
+  domain: content
+  sensitivity: confidential
+  action: keep
+  cardinality: unbounded
+  collector_rule: redaction allow-list + value patterns
 - field: gen_ai.prompt
   domain: denylist
   sensitivity: restricted
@@ -645,36 +657,6 @@ fields:
   cardinality: unbounded
   collector_rule: attributes/pdpl delete
 - field: gen_ai.completion
-  domain: denylist
-  sensitivity: restricted
-  action: drop
-  cardinality: unbounded
-  collector_rule: attributes/pdpl delete
-- field: gen_ai.input.messages
-  domain: denylist
-  sensitivity: restricted
-  action: drop
-  cardinality: unbounded
-  collector_rule: attributes/pdpl delete
-- field: gen_ai.output.messages
-  domain: denylist
-  sensitivity: restricted
-  action: drop
-  cardinality: unbounded
-  collector_rule: attributes/pdpl delete
-- field: gen_ai.system_instructions
-  domain: denylist
-  sensitivity: restricted
-  action: drop
-  cardinality: unbounded
-  collector_rule: attributes/pdpl delete
-- field: gen_ai.tool.call.arguments
-  domain: denylist
-  sensitivity: restricted
-  action: drop
-  cardinality: unbounded
-  collector_rule: attributes/pdpl delete
-- field: gen_ai.tool.call.result
   domain: denylist
   sensitivity: restricted
   action: drop

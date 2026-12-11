@@ -303,13 +303,20 @@ One trace per request, with every operation below it:
 use_case.request
 ├── agent.run            agent_id, run id, steps, retries, termination reason
 │   ├── llm.call         model, tokens, cost, TTFT, stop reason
-│   ├── tool.call        tool id, type, dependency, sizes (never payloads)
+│   ├── tool.call        tool id, type, dependency, sizes (payloads only with capture_content)
 │   └── retrieval.search result count, empty flag, score, source id
 └── guardrail.check      decision (allow / deny / warn / escalate)
 ```
 
-No prompts, completions, document content, raw user ids or secrets are recorded. User ids are
-HMAC-tokenized; free text is PII-scrubbed; the Collector enforces the same rules again.
+By default no prompts, completions, payloads or document content are recorded — only ids,
+counts, sizes and decisions. With `privacy.capture_content: true` in `gernas-telemetry.yaml`
+(off by default; prod needs CISO / Data Governance sign-off) the SDK also records them under the
+OTel GenAI keys (`gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages`,
+`gen_ai.tool.call.arguments` / `.result`) and `gernas.input` / `gernas.output` on every other span —
+always PII-scrubbed first (secrets, Emirates ID, IBAN, cards, e-mail, phone, account numbers;
+values under sensitive field names such as `password`, `iban`, `token` and your `mask_keys` become
+`[REDACTED]`) and truncated to `max_content_chars`. Raw user ids and secrets are never recorded.
+User ids are HMAC-tokenized; the Collector masks the same patterns again.
 
 ---
 

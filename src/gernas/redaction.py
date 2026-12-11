@@ -5,10 +5,15 @@ customer data, account numbers, credentials, secrets or authentication tokens.
 
 1. an optional application hook (:func:`set_redaction_hook`) may return :data:`DROP`
    or a replacement value;
-2. keys on the registry denylist (raw user id, prompt/completion and framework
-   payload keys) are dropped;
-3. string values of keys that are not in the registry are PII-scrubbed; values of
+2. keys on the registry denylist (raw user id, legacy gen_ai.prompt / gen_ai.completion)
+   are dropped;
+3. content keys (:data:`gernas.content.CONTENT_KEYS`: the OTel GenAI messages / tool
+   payloads and gernas.input / gernas.output) are dropped while ``privacy.capture_content``
+   is off, and fully scrubbed (field names masked, PII patterns replaced, truncated) while it
+   is on — whoever wrote them;
+4. string values of keys that are not in the registry are PII-scrubbed; values of
    registry keys (identifiers, enums) are scrubbed for credentials only, so ids stay intact.
+   Lists of strings are scrubbed item by item.
 
 :func:`redact` runs on every attribute the SDK writes. :func:`redact_span` applies the same
 rules at export to spans written by *other* libraries (a framework's own spans, an MCP
@@ -21,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from gernas import content
 from gernas.attributes import DENYLIST, REGISTRY
 from gernas.utils.sanitizer import scrub_pii, scrub_secrets
 
@@ -54,10 +60,20 @@ def redact(key: str, value: Any) -> tuple[Any, bool]:
         value = new
     if key in DENYLIST:
         return DROP, True
+    if key in content.CONTENT_KEYS:
+        if not content.enabled():
+            return DROP, True
+        scrubbed = content.redact_value(value)
+        return scrubbed, changed or scrubbed != value
+    scrub = scrub_secrets if key in REGISTRY else scrub_pii
     if isinstance(value, str):
-        scrubbed = scrub_secrets(value) if key in REGISTRY else scrub_pii(value)
+        scrubbed = scrub(value)
         if scrubbed != value:
             return scrubbed, True
+    elif isinstance(value, (list, tuple)) and any(isinstance(v, str) for v in value):
+        items = tuple(scrub(v) if isinstance(v, str) else v for v in value)
+        if items != tuple(value):
+            return items, True
     return value, changed
 
 
@@ -94,8 +110,6 @@ def redact_span(span: Any) -> Any:
             changed = changed or did
         events = list(span.events)
         for i, event in enumerate(events):
-            if own and event.name != "exception":
-                continue
             redacted, did = _redact_attributes(event.attributes)
             if did:
                 events[i] = Event(event.name, redacted, event.timestamp)

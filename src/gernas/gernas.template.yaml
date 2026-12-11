@@ -125,6 +125,25 @@ runtime:
   rate_card_path: ${GERNAS_RATE_CARD_PATH:-}
 
 # ───────────────────────────────────────────────────────────────────────────────
+#  PRIVACY — content capture. OFF by default: spans carry ids, counts and sizes only.
+# ───────────────────────────────────────────────────────────────────────────────
+#  capture_content    true: prompts, inputs and outputs are written to spans — always
+#                     PII-scrubbed first (secrets, Emirates ID, IBAN, cards, email, phone,
+#                     account numbers) and values under sensitive field names masked.
+#                     LLM / agent: gen_ai.system_instructions, gen_ai.input.messages,
+#                     gen_ai.output.messages. Tool: gen_ai.tool.call.arguments / .result.
+#                     Every other span: gernas.input / gernas.output.
+#                     Needs CISO / Data Governance sign-off before it is switched on in prod.
+#  max_content_chars  per attribute, after scrubbing (default 8192)
+#  mask_keys          extra field names whose values are always [REDACTED], e.g. [customer_name]
+#  One function out:  @gernas.trace(capture_content=False)
+#  One field only:    input: $args.request.question / output: $result.answer on an entry
+privacy:
+  capture_content: ${GERNAS_CAPTURE_CONTENT:-false}
+  max_content_chars: ${GERNAS_MAX_CONTENT_CHARS:-8192}
+  mask_keys: []
+
+# ───────────────────────────────────────────────────────────────────────────────
 #  AUTO — what the SDK does with no entry. All on by default; this block switches it off.
 # ───────────────────────────────────────────────────────────────────────────────
 #  init           start the SDK from this file on the first traced call
@@ -185,6 +204,7 @@ names:
 #  channel            optional                 api for HTTP, servicebus for a message, else a channel argument
 #  request_type       optional                 request_type / process argument, HTTP route, else the entry name
 #  use_case_id        optional                 application.use_case_id
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    handle_message:
@@ -210,6 +230,7 @@ use_cases: {}
 #  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #  framework          optional                               the adapter (langgraph, langchain, agent_framework), else custom
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    lc_compliance:
@@ -230,6 +251,7 @@ agents: {}
 #  plan_step_count    MANDATORY · SDK OBSERVES the length of the returned plan (a list or its steps)
 #  execution_status   MANDATORY · SDK OBSERVES error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES from the exception or the HTTP status, else internal
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    make_plan:      # nothing to write: plan_id, attempt_number and plan_step_count are observed
@@ -248,6 +270,7 @@ planning: {}
 #  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #  plan_step_count    optional                               the size of that plan
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    validate_application:
@@ -266,6 +289,7 @@ steps: {}
 #  child_agent_id     MANDATORY · YOU DECLARE  the hand-off function's name, not the receiving agent; $args.<param> when it routes to several
 #  execution_status   MANDATORY · SDK OBSERVES error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES from the exception or the HTTP status, else internal
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    hand_off_to_kyc:
@@ -288,6 +312,7 @@ delegations: {}
 #  error_category       MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #  stop_reason          optional                               the response's finish_reason
 #  fallback_used        optional                               false unless you call gernas.mark_fallback()
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    reasoning:
@@ -307,6 +332,7 @@ llms: {}
 #  deployment_id      MANDATORY · SDK OBSERVES               deployment argument or the Azure URL — differs per environment, so never a literal
 #  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    lc_text_embedding:
@@ -327,6 +353,7 @@ embeddings: {}
 #  error_category           MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
 #  dependency               optional                               host of the HTTP call / Service Bus entity actually used
 #  authorization_decision   optional                               401/403 -> deny, else allow (assumed from success, not an authorization check)
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    appian_callback_post:
@@ -352,6 +379,7 @@ tools: {}
 #  document_version         optional                 the top hit's version
 #  query_rewritten          optional                 the result's query_rewritten; else not recorded
 #  authorization_decision   optional                 the result's authorization_decision; else not recorded
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    lc_dense_retrieval:
@@ -369,6 +397,7 @@ retrievers: {}
 #  execution_status   MANDATORY · SDK OBSERVES               error only on an exception (a negative result is normal)
 #  error_category     MANDATORY · SDK OBSERVES               from the exception
 #  memory_stale       optional                               the result's stale field; else not recorded
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    load_session:
@@ -387,6 +416,7 @@ memory: {}
 #  chunk_count        MANDATORY · SDK OBSERVES               chunk_count, else the length of chunks; else not recorded
 #  execution_status   MANDATORY · SDK OBSERVES               error on an exception or a failed result (HTTP >= 400, ok false, status failed), else ok
 #  error_category     MANDATORY · SDK OBSERVES               from the exception or the HTTP status, else internal
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    parse_document:
@@ -407,6 +437,7 @@ documents: {}
 #  error_category        MANDATORY · SDK OBSERVES               from the exception
 #  policy_triggered      optional                               the result's policy_triggered / rule_id; else not recorded
 #  risk_level            optional                               the result's risk_level, else ASSUMED high when denied, safe when allowed
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    pii_screen:
@@ -428,6 +459,7 @@ guardrails: {}
 #  error_category     MANDATORY · SDK OBSERVES               from the exception
 #  policy_triggered   optional                               the result's policy; else not recorded
 #  risk_level         optional                               the result's risk_level, else ASSUMED high when blocked, safe when not
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    output_moderation:
@@ -445,6 +477,7 @@ content_safety: {}
 #  hitl_approver_role   MANDATORY · YOU DECLARE not recorded — a role, never a person
 #  hitl_ticket_id       MANDATORY · YOU MAP     a guess: ticket_id / approval_id / request_id / id — complete_hitl() must use the same id
 #  hitl_outcome         optional                gernas.complete_hitl(...); write it only when this function waits for the decision itself
+#  input / output     only with privacy.capture_content: what to capture instead of the whole call
 #
 #  EXAMPLE:
 #    credit_limit_override:

@@ -17,6 +17,7 @@ from typing import Any, TypeVar
 
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from gernas import content
 from gernas._metrics import observe, record
 from gernas.attributes import Ctx, Metric, SpanName
 from gernas.context import baggage_value
@@ -143,6 +144,12 @@ def start_run(
 
 
 class AgentSpec(Spec):
+    def content_input(self, call: Call) -> dict[str, Any]:
+        return content.model_input(call)
+
+    def content_output(self, call: Call, result: Any) -> dict[str, Any]:
+        return content.model_output(result)
+
     op = SpanName.AGENT
 
     def __init__(

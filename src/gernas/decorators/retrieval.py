@@ -1,7 +1,8 @@
 """Kind ``retrieval`` of ``@gernas.trace`` — RAG / search / vector queries (Blueprint §2 knowledge context, §3 RAG /
 Search: retrieval duration, query rewriting, Top-K, result count, empty result, ranking score).
 
-Query text and retrieved content are never recorded.
+Query text and retrieved content are recorded only with ``privacy.capture_content``
+(``gernas.input`` / ``gernas.output``, PII-scrubbed).
 """
 
 from __future__ import annotations

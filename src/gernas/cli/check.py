@@ -23,7 +23,6 @@ import sys
 from typing import Any
 
 from gernas import declarative, keys
-from gernas.cli.init import EXAMPLE_MARK
 from gernas.cli.project import Project, detect, slug
 from gernas.cli.scan import broken, scan
 from gernas.settings import DEFAULT_CONFIG_FILE, SECTIONS, SettingsError, load

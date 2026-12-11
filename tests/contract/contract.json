@@ -217,6 +217,10 @@
       "type": "string",
       "required": "conditional"
     },
+    "gernas.input": {
+      "type": "string",
+      "required": "never"
+    },
     "gernas.knowledge_domain": {
       "type": "string",
       "required": "conditional"
@@ -264,6 +268,10 @@
     "gernas.operation": {
       "type": "string",
       "required": "always"
+    },
+    "gernas.output": {
+      "type": "string",
+      "required": "never"
     },
     "gernas.parent_agent_id": {
       "type": "string",

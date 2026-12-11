@@ -24,6 +24,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from gernas import content
 from gernas._metrics import record
 from gernas.attributes import Ctx, Metric, SpanName
 from gernas.decorators._core import get_field, stamp_context
@@ -148,6 +149,7 @@ def _trace_hitl(
     ticket_from: Callable[[Any], str] | None = None,
     outcome_from: Callable[[Any], str] | None = None,
     approver_role: str | None = None,
+    capture_content: bool | None = None,
 ) -> Callable[[F], F]:
     """Trace a human approval as ``hitl.approval``.
 
@@ -159,27 +161,43 @@ def _trace_hitl(
     * **wait mode** — with ``outcome_from``, the decorated function waits for the
       decision itself and the span closes with ``outcome_from(result)``.
 
-    ``approver_role`` is the expected approver role (never an identity).
+    ``approver_role`` is the expected approver role (never an identity). With
+    ``privacy.capture_content`` on, the request (arguments) and the result are captured as
+    ``gernas.input`` / ``gernas.output``, scrubbed; ``capture_content=False`` keeps them out.
     """
 
     def decorator(fn: F) -> F:
         act = action or fn.__name__
+        capture = capture_content is not False
+
+        def _content(span: Any, args: tuple | None, kwargs: dict, result: Any = None) -> None:
+            if not capture or not content.enabled() or span is None:
+                return
+            from gernas.declarative import bound_arguments
+
+            if args is not None:
+                content.record(span, Ctx.INPUT, bound_arguments(fn, args, kwargs) or None)
+            if result is not None:
+                content.record(span, Ctx.OUTPUT, result)
 
         def _before(args: tuple, kwargs: dict) -> tuple[Any, str | None]:
             ctx = otel_context.get_current()
             if outcome_from is None:
                 return ctx, None
             ticket = f"hitl_{uuid.uuid4().hex}"  # wait mode: the span covers the whole wait
-            start_hitl(ticket, act, timeout_s=timeout_s, approver_role=approver_role, parent=ctx)
+            span = start_hitl(ticket, act, timeout_s=timeout_s, approver_role=approver_role, parent=ctx)
+            _content(span, args, kwargs)
             return ctx, ticket
 
-        def _after(result: Any, ctx: Any, pending: str | None) -> None:
+        def _after(result: Any, ctx: Any, pending: str | None, args: tuple = (), kwargs: dict | None = None) -> None:
             if pending is not None:
                 with _lock:
                     entry = _open.get(pending)
                 real = _ticket(result, ticket_from)
                 if entry is not None and real:
                     safe_set(entry.span, Ctx.HITL_TICKET_ID, real)
+                if entry is not None:
+                    _content(entry.span, None, {}, result)
                 try:
                     outcome = outcome_from(result) if outcome_from else None
                 except Exception:  # noqa: BLE001
@@ -188,7 +206,8 @@ def _trace_hitl(
                 return
             ticket = _ticket(result, ticket_from)
             if ticket:
-                start_hitl(ticket, act, timeout_s=timeout_s, approver_role=approver_role, parent=ctx)
+                span = start_hitl(ticket, act, timeout_s=timeout_s, approver_role=approver_role, parent=ctx)
+                _content(span, args, kwargs or {}, result)
 
         def _failed(exc: BaseException, pending: str | None) -> None:
             if pending is not None:
@@ -208,7 +227,7 @@ def _trace_hitl(
                 except BaseException as exc:
                     _failed(exc, pending)
                     raise
-                _after(result, ctx, pending)
+                _after(result, ctx, pending, args, kwargs)
                 return result
 
             return async_wrapper  # type: ignore[return-value]
@@ -221,7 +240,7 @@ def _trace_hitl(
             except BaseException as exc:
                 _failed(exc, pending)
                 raise
-            _after(result, ctx, pending)
+            _after(result, ctx, pending, args, kwargs)
             return result
 
         return sync_wrapper  # type: ignore[return-value]
